@@ -103,7 +103,7 @@
       แยกประเภทไฟล์ให้เองจากนามสกุล (ตั้งชื่ออะไรก็ได้) · ENTER หลายไฟล์ของเรือลำเดียวกันใส่พร้อมกันได้ ·
       <b>STATUS</b>: CY/CY-CY/FCL/ลากตู้ = <code>CY</code>, LCL/ขน = <code>LCL</code>, CFS/LCL-CFS/เปิดตู้ = <code>LCL/CFS</code> ·
       <b>MARKS/DESC</b> เทียบเข้ม (ตัดแค่ช่องว่าง/วรรคตอน) ยกเว้น MANIFEST มี *AS PER ATTACHED SHEET* ตรวจแค่ 30 ตัวอักษรแรกก่อนคำนี้ · <b>DG / REEFER / TRANSIT</b> พบฝั่งใดก็เตือนเสมอ ·
-      แสดงผลเฉพาะ B/L ที่มีใน ENTER (B/L อื่นของ MANIFEST ทั้งลำเรือไม่แสดง) · <b>B/L ที่มีใน ENTER แต่ไม่มีใน MANIFEST</b> = วิกฤต<br>
+      แสดงผลเฉพาะ B/L ที่มีใน ENTER (B/L อื่นของ MANIFEST ทั้งลำเรือไม่แสดง) · ช่องที่ ENTER กับ MANIFEST <b>ตรงกันแสดง <code>-</code></b> เหลือค่าจริงเฉพาะช่องที่ไม่ตรง · <b>B/L ที่มีใน ENTER แต่ไม่มีใน MANIFEST</b> = วิกฤต<br>
       ไฟล์ถูกประมวลผลในเบราว์เซอร์ของคุณเท่านั้น ไม่มีการอัปโหลดไปที่ใด
     </p>
     <div class="msg" id="msg"></div>
@@ -186,7 +186,7 @@ function run() {
 
 function renderResult() {
   const { rows, count, issueRows, vessel, masterBl, total } = report;
-  const conts = [...new Set(rows.flatMap(r => String(r.cells.cntM.v).replace(/⚠\s*/g, "").split(";")).filter(x => x && x !== "—"))];
+  const conts = [...new Set(rows.flatMap(r => String(r.cells.cntM.full ?? r.cells.cntM.v).replace(/⚠\s*/g, "").split(";")).filter(x => x && x !== "—" && x !== "-"))];
   $("info").innerHTML =
     `<div class="k">VESSEL</div><div>${esc(vessel || "(ไม่ระบุ)")}</div><div class="k">MASTER B/L</div><div>${esc(masterBl)}</div>` +
     `<div class="k">CONTAINER</div><div>${esc(conts.join(", ") || "-")}</div>`;
@@ -210,7 +210,7 @@ function drawRows() {
   const q = $("search").value.trim().toLowerCase(), only = $("onlyBad").checked;
   const shown = report.rows.filter(r => {
     if (only && !r.bad) return false;
-    return !q || C.KEYS.map(k => r.cells[k].v).join(" ").toLowerCase().includes(q);
+    return !q || C.KEYS.map(k => r.cells[k].full ?? r.cells[k].v).join(" ").toLowerCase().includes(q);
   });
   $("tbody").innerHTML = shown.map(r => tr(r)).join("") + tr(report.total, "total");
 }

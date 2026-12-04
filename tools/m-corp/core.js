@@ -484,6 +484,8 @@
   }
 
   // ───────────── 3) รายงาน ─────────────
+  const DASH_PAIRS = [["cneeE", "cneeM"], ["cntE", "cntM"], ["stE", "stM"], ["tpE", "tpM"], ["pkE", "pkM"],
+    ["gwE", "gwM"], ["meE", "meM"], ["mkE", "mkM"], ["dsE", "dsM"]];
   const KEYS = ["urgent", "bl", "cneeE", "cneeM", "tax", "cntE", "cntM", "stE", "stM", "tpE", "pkE", "tpM", "pkM",
     "gwE", "gwM", "meE", "meM", "mkE", "mkM", "dsE", "dsM", "reefer", "dg", "transit", "shed", "dest", "mv", "note"];
   const HEADERS = ["สรุปผลเร่งด่วน", "B/L NO.", "CNEE. (ENTER)", "CNEE. (MANIFEST)", "TAX ID vs NOTIFY", "CNTRS NO. (ENTER)", "CNTRS NO. (MANIFEST)",
@@ -679,6 +681,13 @@
       const nv = vals.note;
       cells.note = (nv === "-" || nv === "") ? mkCell(nv, "ok", false)
         : mkCell((hasDiff || hasWarn) && !String(nv).startsWith(WARN) ? `${WARN} ${nv}` : nv, hasDiff ? "diff" : hasWarn ? "warn" : "ok", hasDiff || hasWarn);
+      // คู่ช่องที่ ENTER กับ MF ตรงกัน แสดง '-' ทั้งสองฝั่ง เหลือค่าจริงเฉพาะคู่ที่ไม่ตรง (ค่าเดิมเก็บใน .full ไว้ค้นหา/สรุปตู้)
+      for (const [a, b] of DASH_PAIRS) {
+        if (cells[a].s === "ok" && cells[b].s === "ok") {
+          cells[a].full = cells[a].v; cells[b].full = cells[b].v;
+          cells[a].v = "-"; cells[b].v = "-";
+        }
+      }
       rows.push({ kind: "normal", bl, cells, bad: hasDiff || hasWarn });
     }
 
