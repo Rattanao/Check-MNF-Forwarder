@@ -9,6 +9,14 @@
   const R = (re, to) => [new RegExp(re, "g"), to];
 
   const RULES = [
+    // ---- Quality: ENTER เป็น Excel ต้นฉบับได้ ; ช่องที่ตรงแสดง - ----
+    R(`Excel ต้นฉบับ \\.xlsx`, "the original Excel .xlsx"),
+    R(`แยกประเภทไฟล์ให้เอง \\(ตั้งชื่ออะไรก็ได้ — Excel ที่เป็นฟอร์ม ENTER ของ Quality ดูจากเนื้อหา ไม่ต้องจัดหน้า/แปลงเป็น PDF\\)`,
+      "file types are sorted automatically (any file name works — a Quality ENTER in Excel is recognised by its content, no need to lay it out or convert it to PDF)"),
+    R(`ช่องที่ ENTER กับ MANIFEST$`, "cells where the ENTER and MANIFEST"),
+    R(`^ตรงกันแสดง$`, "match show"),
+    R(`เหลือค่าจริงเฉพาะช่องที่ไม่ตรง`, "real values are left only in cells that do not match"),
+
     // ---- หัว/คำอธิบายในไฟล์ EDI.xlsx (ก่อนคำสั้นด้านล่าง) ----
     R(`รายงานตรวจสอบเอกสารขาเข้าเรือ  EDI  —  เทียบ ENTER \\(เอกสารลูกค้า\\) กับ MANIFEST \\(สายเรือ\\)  \\|  จุดสำคัญที่มีผลกับใบขนสินค้าขาเข้า`,
       "Import vessel document check  EDI  —  ENTER (customer document) vs MANIFEST (carrier)  |  points that affect the import customs declaration"),

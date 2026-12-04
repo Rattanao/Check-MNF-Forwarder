@@ -45,7 +45,7 @@
   }
 
   // ───────────── 4 กฎเพิ่มเติม: SHED / ประเทศปลายทาง / CARGO MOVEMENT / TAX ID ─────────────
-  const DEST_CODE = { "LAOS": "LL", "LAO PDR": "LL", "LAO": "LL", "MYANMAR": "MM", "CHINA": "CN",
+  const DEST_CODE = { "LAOS": "LA", "LAO PDR": "LA", "LAO": "LA", "MYANMAR": "MM", "CHINA": "CN",
     "MALAYSIA": "MY", "PHILIPPINES": "PH", "CAMBODIA": "KH", "MARSHALL ISLAND": "MH", "MARSHALL ISLANDS": "MH", "INDIA": "IN" };
   const LAOS_NAMES = ["LAOS", "LAO PDR", "LAO"];
 
@@ -486,7 +486,113 @@
     return { ENT, declared };
   }
 
+  // ───────────── 2b) ENTER เป็น Excel ต้นฉบับของ Quality (.xlsx — ไม่ต้องจัดหน้า/แปลงเป็น PDF) ─────────────
+  // หัวตาราง MARKS & NOS | DESCRIPTIONS OF GOODS | GROSS WT.& MEAS ; บล็อกละ 1 B/L:
+  //   แถวจำนวน (คอลัมน์ DESC = ตัวเลข, ถัดไป = ชนิดหีบห่อ, GROSS = น้ำหนัก + 'KGS') / แถว CBM /
+  //   MARKS (คอลัมน์ MARKS) + DESCRIPTION (คอลัมน์ DESC ถึงก่อน GROSS) / CONSIGNEE : / CONT.NO.: / B/L NO.:
+  // sheets: [[แถว [เซลล์...]], ...] จาก XLSX.utils.sheet_to_json(header:1, raw:true) ทุกชีต
+  const xt = v => (v === null || v === undefined) ? "" : String(typeof v === "number" && Number.isInteger(v) ? v : v).replace(/\s+/g, " ").trim();
+  const xn = v => typeof v === "number" ? v : (xt(v) ? num(xt(v)) : null);
+
+  function isQualityExcel(sheets) {
+    const all = sheets.flatMap(rows => rows.flatMap(r => (r || []).map(xt)));
+    const has = re => all.some(t => re.test(t));
+    return has(LBL_BL) && has(LBL_CONT) && has(LBL_CONS) && has(/^MARKS\b/i) && !has(/^CARGO MANIFEST/i);
+  }
+
+  function parseEnterExcel(sheets, blRe) {
+    const ENT = {}, declared = {}, annot = {};
+    const applyAnnot = (bl, txt) => {
+      const r = annot[bl] || (annot[bl] = { status: "", transit: "", dg: "", reefer: "" });
+      if (DG_RE.test(txt)) r.dg = findDg(txt);
+      else if (REEFER_RE.test(txt)) r.reefer = findTemp(txt);
+      else if (TRANSIT_RE.test(txt)) r.transit = txt;
+      else r.status = (r.status + " " + txt).trim();
+    };
+    const RANGE1 = /^([A-Z0-9]{6,}?)-([A-Z])\s+([\s\S]+)$/, RANGE2 = /^([\s\S]+?)\s+([A-Z0-9]{6,}?)-([A-Z])$/;
+    const rangeOf = txt => {
+      const r1 = txt.match(RANGE1), r2 = r1 ? null : txt.match(RANGE2);
+      if (r1 && blRe.test(r1[1])) return { base: r1[1], endL: r1[2], rest: r1[3] };
+      if (r2 && blRe.test(r2[2])) return { base: r2[2], endL: r2[3], rest: r2[1] };
+      return null;
+    };
+    for (const raw of sheets) {
+      const rows = raw.map(r => (r || []).map(xt));
+      const ncol = Math.max(0, ...rows.map(r => r.length));
+      const cell = (r, c) => (rows[r] && rows[r][c]) || "";
+      const rawc = (r, c) => raw[r] ? raw[r][c] : null;
+      let mkC = 0, dsC = 1, gwC = 3;
+      for (let r = 0; r < Math.min(rows.length, 30); r++) for (let c = 0; c < ncol; c++) {
+        const u = cell(r, c).toUpperCase();
+        if (u.startsWith("MARKS")) mkC = c; else if (u.startsWith("DESCRIPTION")) dsC = c; else if (u.startsWith("GROSS")) gwC = c;
+      }
+      // ข้อความช่วง B/L ที่พิมพ์ไว้ในเซลล์ ('เปิดตู้เข้าโกดัง HASLK…-O') ใช้กับ B/L ฐานถึงตัวอักษรจบทั้งหมด
+      const skip = new Set();
+      rows.forEach((r, ri) => r.forEach(t => {
+        const g = t && rangeOf(t);
+        if (g) { for (let ch = 64; ch <= g.endL.charCodeAt(0); ch++) applyAnnot(g.base + (ch === 64 ? "" : String.fromCharCode(ch)), g.rest); skip.add(ri); }
+      }));
+      const anchors = [];
+      rows.forEach((r, ri) => {
+        if (!r.some(t => LBL_BL.test(t))) return;
+        const v = r.find(t => blRe.test(t));
+        if (v) anchors.push({ r: ri, bl: v });
+      });
+      let prev = -1;
+      for (const a of anchors) {
+        const blk = [];
+        for (let r = prev + 1; r <= a.r; r++) if (!skip.has(r)) blk.push(r);
+        prev = a.r;
+        const consR = blk.filter(r => LBL_CONS.test(cell(r, mkC))), contR = blk.filter(r => LBL_CONT.test(cell(r, mkC)));
+        const consI = consR.length ? consR[consR.length - 1] : null, contI = contR.length ? contR[contR.length - 1] : null;
+        const vals = r => { const o = []; for (let c = mkC + 1; c < ncol; c++) if (cell(r, c)) o.push(cell(r, c)); return o.join(" "); };
+        // ชื่อผู้รับยาวเกิน 1 บรรทัดได้ — รวมทุกแถวจาก CONSIGNEE ถึงก่อน CONT.NO.
+        const consEnd = contI !== null && consI !== null && contI > consI ? contI : (consI !== null ? consI + 1 : null);
+        const cons = consI === null ? "" : blk.filter(r => r >= consI && r < consEnd).map(vals).join(" ").replace(/\s+/g, " ").trim();
+        const cm = contI !== null ? vals(contI).match(CONT_RE) : null;
+        const end = consI !== null ? consI : a.r;
+        let pkgs = null, pkgtype = "", gw = null, meas = null, hdrEnd = null;
+        for (const r of blk) {
+          if (r >= end) break;
+          const unit = (cell(r, gwC + 1) || cell(r, gwC)).toUpperCase();
+          if (pkgs === null && /^[\d,.]+$/.test(cell(r, dsC)) && xn(rawc(r, dsC)) !== null) {
+            pkgs = Math.trunc(xn(rawc(r, dsC)));
+            const t = []; for (let c = dsC + 1; c < gwC; c++) if (cell(r, c)) t.push(cell(r, c));
+            pkgtype = t.join(" "); hdrEnd = r;
+          }
+          if (/KGS/.test(unit) && gw === null) { gw = xn(rawc(r, gwC)); hdrEnd = r; }
+          else if (/CBM/.test(unit) && meas === null) { meas = xn(rawc(r, gwC)); hdrEnd = r; }
+        }
+        if (pkgs === null) {    // จำนวนกับชนิดหีบห่ออยู่เซลล์เดียวกัน ('5 PALLETS')
+          for (const r of blk) { if (r >= end) break; const m = cell(r, dsC).match(QTY_RE); if (m) { pkgs = parseInt(m[1].replace(/,/g, ""), 10); pkgtype = m[2]; break; } }
+        }
+        pkgtype = pkgtype.replace(/\bPLTS?\b/gi, "PALLET").replace(/\bPKGS?\b/gi, "PACKAGE").replace(/\bCTNS?\b/gi, "CARTON");
+        const body = blk.filter(r => (hdrEnd === null || r > hdrEnd) && r < end);
+        const marks = body.map(r => cell(r, mkC)).filter(Boolean).join(" ");
+        const desc = body.flatMap(r => { const o = []; for (let c = dsC; c < gwC; c++) if (cell(r, c)) o.push(cell(r, c)); return o; }).join(" ");
+        const an = annot[a.bl] || {}, combined = `${marks} ${desc}`;
+        ENT[a.bl] = { bl: a.bl, cons, notify: "", cont: cm ? cm[0] : "", pkgs, pkgtype, gw, meas, marks, desc, combined_text: true,
+          status_raw: an.status || "", transit_raw: an.transit || (TRANSIT_RE.test(desc) ? desc : ""),
+          dg: an.dg || findDg(combined), reefer: an.reefer || findTemp(combined), movement_raw: "" };
+      }
+      // ยอดรวมท้ายเอกสาร (TOTAL … KGS / … PACKAGES … CBM) — สูตร SUM ใช้ค่าที่ Excel บันทึกไว้
+      rows.forEach((r, ri) => {
+        if (!cell(ri, mkC).toUpperCase().startsWith("TOTAL")) return;
+        for (const rr of [ri, ri + 1]) {
+          if (rr >= rows.length) continue;
+          const unit = cell(rr, gwC + 1).toUpperCase();
+          if (/KGS/.test(unit) && xn(rawc(rr, gwC)) !== null) declared.gw = xn(rawc(rr, gwC));
+          if (/CBM/.test(unit) && xn(rawc(rr, gwC)) !== null) declared.meas = xn(rawc(rr, gwC));
+          if (/PACKAGE/.test(cell(rr, dsC + 1).toUpperCase()) && xn(rawc(rr, dsC)) !== null) declared.pkg = Math.trunc(xn(rawc(rr, dsC)));
+        }
+      });
+    }
+    return { ENT, declared };
+  }
+
   // ───────────── 3) รายงาน ─────────────
+  const DASH_PAIRS = [["cneeE", "cneeM"], ["cntE", "cntM"], ["stE", "stM"], ["tpE", "tpM"], ["pkE", "pkM"],
+    ["gwE", "gwM"], ["meE", "meM"], ["mkE", "mkM"], ["dsE", "dsM"]];
   const KEYS = ["urgent", "bl", "cneeE", "cneeM", "tax", "cntE", "cntM", "stE", "stM", "tpE", "pkE", "tpM", "pkM",
     "gwE", "gwM", "meE", "meM", "mkE", "mkM", "dsE", "dsM", "reefer", "dg", "transit", "shed", "dest", "mv", "note"];
   const HEADERS = ["สรุปผลเร่งด่วน", "B/L NO.", "CNEE. (ENTER)", "CNEE. (MANIFEST)", "TAX ID vs NOTIFY", "CNTRS NO. (ENTER)", "CNTRS NO. (MANIFEST)",
@@ -681,6 +787,13 @@
       const nv = vals.note;
       cells.note = (nv === "-" || nv === "") ? mkCell(nv, "ok", false)
         : mkCell((hasDiff || hasWarn) && !String(nv).startsWith(WARN) ? `${WARN} ${nv}` : nv, hasDiff ? "diff" : hasWarn ? "warn" : "ok", hasDiff || hasWarn);
+      // คู่ช่องที่ ENTER กับ MF ตรงกัน แสดง '-' ทั้งสองฝั่ง เหลือค่าจริงเฉพาะคู่ที่ไม่ตรง (ค่าเดิมเก็บใน .full ไว้ค้นหา/สรุปตู้)
+      for (const [a, b] of DASH_PAIRS) {
+        if (cells[a].s === "ok" && cells[b].s === "ok") {
+          cells[a].full = cells[a].v; cells[b].full = cells[b].v;
+          cells[a].v = "-"; cells[b].v = "-";
+        }
+      }
       rows.push({ kind: "normal", bl, cells, bad: hasDiff || hasWarn });
     }
 
@@ -800,6 +913,6 @@
     return pages;
   }
 
-  root.CheckQuality = { pdfPages, HEADERS, KEYS, NUMKEYS, WIDEKEYS, parseManifest, parseEnter, isQualityAmendment, buildReport, WARN, OK,
+  root.CheckQuality = { pdfPages, HEADERS, KEYS, NUMKEYS, WIDEKEYS, parseManifest, parseEnter, isQualityAmendment, parseEnterExcel, isQualityExcel, buildReport, WARN, OK,
     _t: { canonPkg, canonStatus, normCo, comatch, sameDetail, extractTransitPhrase, findDestCountry } };
 })(typeof window !== "undefined" ? window : globalThis);

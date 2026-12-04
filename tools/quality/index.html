@@ -90,7 +90,7 @@
   <section class="card">
     <div class="top">
       <div>
-        <label class="t">ไฟล์ MANIFEST (.xls / .xlsx) และ ENTER ฟอร์ม AMENDMENT ของ Quality (.pdf — ได้หลายไฟล์)</label>
+        <label class="t">ไฟล์ MANIFEST (.xls / .xlsx) และ ENTER ฟอร์ม AMENDMENT ของ Quality (.pdf หรือ Excel ต้นฉบับ .xlsx — ได้หลายไฟล์)</label>
         <div class="drop" id="drop"><span>ลากไฟล์มาวางพร้อมกัน หรือ <b>คลิกเพื่อเลือกไฟล์</b></span></div>
         <input type="file" id="file" accept=".xls,.xlsx,.pdf" multiple class="hidden">
         <div class="files" id="files"></div>
@@ -100,10 +100,10 @@
     </div>
     <p class="rules">
       <b>ข้อจำกัด:</b> หน้านี้รองรับเฉพาะฟอร์ม AMENDMENT ของ Quality (ไฟล์ CNTRS ไม่นำมาเทียบ) ·
-      แยกประเภทไฟล์ให้เองจากนามสกุล (ตั้งชื่ออะไรก็ได้) · ENTER หลายไฟล์ของเรือลำเดียวกันใส่พร้อมกันได้ ·
+      แยกประเภทไฟล์ให้เอง (ตั้งชื่ออะไรก็ได้ — Excel ที่เป็นฟอร์ม ENTER ของ Quality ดูจากเนื้อหา ไม่ต้องจัดหน้า/แปลงเป็น PDF) · ENTER หลายไฟล์ของเรือลำเดียวกันใส่พร้อมกันได้ ·
       <b>STATUS</b>: CY/CY-CY/FCL/ลากตู้ = <code>CY</code>, LCL/ขน = <code>LCL</code>, CFS/LCL-CFS/เปิดตู้ = <code>LCL/CFS</code> ·
       <b>MARKS/DESC</b> เทียบเข้ม (ตัดแค่ช่องว่าง/วรรคตอน) ยกเว้น MANIFEST มี *AS PER ATTACHED SHEET* ตรวจแค่ 30 ตัวอักษรแรกก่อนคำนี้ · <b>DG / REEFER / TRANSIT</b> พบฝั่งใดก็เตือนเสมอ ·
-      แสดงผลเฉพาะ B/L ที่มีใน ENTER (B/L อื่นของ MANIFEST ทั้งลำเรือไม่แสดง) · <b>B/L ที่มีใน ENTER แต่ไม่มีใน MANIFEST</b> = วิกฤต<br>
+      แสดงผลเฉพาะ B/L ที่มีใน ENTER (B/L อื่นของ MANIFEST ทั้งลำเรือไม่แสดง) · ช่องที่ ENTER กับ MANIFEST <b>ตรงกันแสดง <code>-</code></b> เหลือค่าจริงเฉพาะช่องที่ไม่ตรง · <b>B/L ที่มีใน ENTER แต่ไม่มีใน MANIFEST</b> = วิกฤต<br>
       ไฟล์ถูกประมวลผลในเบราว์เซอร์ของคุณเท่านั้น ไม่มีการอัปโหลดไปที่ใด
     </p>
     <div class="msg" id="msg"></div>
@@ -140,6 +140,15 @@ function sheetRows(buf) {
   ref.s.r = 0; ref.s.c = 0;            // นับคอลัมน์/แถวจาก A1 เสมอ ให้ตรงกับตำแหน่งจริงในไฟล์
   return XLSX.utils.sheet_to_json(ws, { header: 1, raw: true, defval: null, range: ref });
 }
+function allSheets(buf) {
+  const wb = XLSX.read(new Uint8Array(buf), { type: "array" });
+  return wb.SheetNames.map(n => {
+    const ws = wb.Sheets[n];
+    if (!ws["!ref"]) return [];
+    const ref = XLSX.utils.decode_range(ws["!ref"]); ref.s.r = 0; ref.s.c = 0;
+    return XLSX.utils.sheet_to_json(ws, { header: 1, raw: true, defval: null, range: ref });
+  });
+}
 
 async function addFiles(list) {
   $("msg").textContent = "";
@@ -149,7 +158,12 @@ async function addFiles(list) {
       const buf = await f.arrayBuffer();
       if (/cntrs?/i.test(f.name)) files.push({ name: f.name, size: f.size, kind: null });   // ไฟล์ CNTRS ไม่ใช้ในหน้านี้ (ไม่นำมาเทียบ)
       else if (/\.pdf$/i.test(f.name)) files.push({ name: f.name, size: f.size, kind: "ENTER", pages: await C.pdfPages(pdfjsLib, buf) });
-      else if (/\.xlsx?$/i.test(f.name)) files.push({ name: f.name, size: f.size, kind: "MANIFEST", rows: sheetRows(buf) });
+      else if (/\.xlsx?$/i.test(f.name)) {
+        // Excel แยกเองจากเนื้อหา: มีหัว MARKS & NOS + ป้าย B/L NO./CONT.NO./CONSIGNEE = ENTER Excel ของ Quality, ไม่ใช่ = MANIFEST
+        const sheets = allSheets(buf);
+        if (C.isQualityExcel(sheets)) files.push({ name: f.name, size: f.size, kind: "ENTER", sheets });
+        else files.push({ name: f.name, size: f.size, kind: "MANIFEST", rows: sheetRows(buf) });
+      }
       else files.push({ name: f.name, size: f.size, kind: null });
     } catch (err) {
       $("msg").textContent += `อ่านไฟล์ ${f.name} ไม่ได้: ${err.message}\n`;
@@ -173,9 +187,18 @@ function run() {
     const mf = files.filter(f => f.kind === "MANIFEST").pop(), enters = files.filter(f => f.kind === "ENTER");
     const { MAN, vessel, declared, blRe } = C.parseManifest(mf.rows);
     if (!Object.keys(MAN).length) { $("msg").textContent = "อ่าน B/L จาก MANIFEST ไม่ได้ ตรวจว่าเป็นรายงาน CARGO MANIFEST ของสายเรือ"; return; }
-    const notQ = enters.filter(f => !C.isQualityAmendment(f.pages)).map(f => f.name);
+    const pdfs = enters.filter(f => f.pages), xls = enters.filter(f => f.sheets);
+    const notQ = pdfs.filter(f => !C.isQualityAmendment(f.pages)).map(f => f.name);
     if (notQ.length) { $("msg").textContent = "ไฟล์นี้ไม่ใช่ฟอร์ม AMENDMENT ของ Quality (ไม่พบป้าย B/L NO. / CONT.NO. / CONSIGNEE ของฟอร์ม) — หน้านี้รองรับเฉพาะ Quality:\n" + notQ.join("\n"); return; }
-    const { ENT, declared: entDecl } = C.parseEnter(enters.flatMap(f => f.pages), blRe);
+    // ENTER PDF และ ENTER Excel ใส่ปนกันได้ — รวม B/L และยอดรวมที่เอกสารระบุเองเข้าด้วยกัน
+    const ENT = {}, entDecl = {};
+    const parts = [];
+    if (pdfs.length) parts.push(C.parseEnter(pdfs.flatMap(f => f.pages), blRe));
+    for (const f of xls) parts.push(C.parseEnterExcel(f.sheets, blRe));
+    for (const p of parts) {
+      Object.assign(ENT, p.ENT);
+      for (const k of ["pkg", "gw", "meas"]) if (p.declared && p.declared[k] != null) entDecl[k] = (entDecl[k] || 0) + p.declared[k];
+    }
     if (!Object.keys(ENT).length) { $("msg").textContent = "อ่าน B/L จาก ENTER ไม่ได้ — เลข B/L ใน ENTER ไม่ตรงกับรูปแบบเลข B/L ใน MANIFEST"; return; }
     report = C.buildReport(MAN, ENT, vessel, declared, entDecl, { expectedShed: $("shed").value });
     renderResult();
@@ -187,7 +210,7 @@ function run() {
 
 function renderResult() {
   const { rows, count, issueRows, vessel, masterBl, total } = report;
-  const conts = [...new Set(rows.flatMap(r => String(r.cells.cntM.v).split(";")).filter(x => x && x !== "—"))];
+  const conts = [...new Set(rows.flatMap(r => String(r.cells.cntM.full ?? r.cells.cntM.v).replace(/^⚠\s*/, "").split(";")).filter(x => x && x !== "—" && x !== "-"))];
   $("info").innerHTML =
     `<div class="k">VESSEL</div><div>${esc(vessel || "(ไม่ระบุ)")}</div><div class="k">MASTER B/L</div><div>${esc(masterBl)}</div>` +
     `<div class="k">CONTAINER</div><div>${esc(conts.join(", ") || "-")}</div>`;
@@ -211,7 +234,7 @@ function drawRows() {
   const q = $("search").value.trim().toLowerCase(), only = $("onlyBad").checked;
   const shown = report.rows.filter(r => {
     if (only && !r.bad) return false;
-    return !q || C.KEYS.map(k => r.cells[k].v).join(" ").toLowerCase().includes(q);
+    return !q || C.KEYS.map(k => r.cells[k].full ?? r.cells[k].v).join(" ").toLowerCase().includes(q);
   });
   $("tbody").innerHTML = shown.map(r => tr(r)).join("") + tr(report.total, "total");
 }
