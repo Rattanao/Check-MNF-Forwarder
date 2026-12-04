@@ -344,7 +344,10 @@
   // (พอร์ตจาก build_edi.py parse_enter_layout_g)
   const PAGELN = /^Page \d+ of \d+$/i;
   const LG_BL = /^B\s*\/\s*L\s*CHANGED\s*:?/i, LG_HDR = /^Mark\s*&\s*Numbers/i, LG_FOOT = /^DSV Standard Terms/i;
-  const LG_MARKS_MAX = 175, LG_PKG_MAX = 255, LG_DESC_MAX = 495;
+  // บางหน้าพิมพ์ย่อ/ขยาย (~81% / ~108%) — ขอบคอลัมน์คิดจากหัวตารางของหน้านั้นเอง (เหมือน build_edi.py):
+  // ขอบ = x หัว 'Mark & Numbers' + (ขอบหน้าปกติ − 55.8) × สเกล (สเกลจากระยะ Mark & Numbers → WT & DIMS)
+  const LG_MARKS_MAX = 175, LG_PKG_MAX = 255, LG_DESC_MAX = 495, LG_CONS_MAX = 250;
+  const LG_HDR_MARK_X = 55.8, LG_HDR_WT_X = 500.3;
   const LG_CONT_LINE = /^[A-Z]{4}\d{7}\s*\/\s*\d{2}'?\s*[A-Z]{0,2}\s*$/;
   const QTY_RE = /^([\d,]+)\s+(.*)$/;
   const ALL_BL = /ทุก\s*-?\s*B\s*\/?\s*L|\bALL\s+B\s*\/?\s*LS?\b|\bEVERY\s+B\s*\/?\s*L\b/i;
@@ -387,26 +390,34 @@
       pageBl[p] = bl;
       const footIt = items.find(it => LG_FOOT.test(it.t));
       const footY = footIt ? footIt.y : 1e9;
+      const hdr = items.find(it => LG_HDR.test(it.t));
+      if (!hdr) return;
+      const hdrRow = items.filter(it => Math.abs(it.y - hdr.y) < 4);
+      const wtIt = hdrRow.find(it => /^WT\b/i.test(it.t)), pkIt = hdrRow.find(it => /^PKGS\b/i.test(it.t));
+      const sc = wtIt && wtIt.x > hdr.x ? (wtIt.x - hdr.x) / (LG_HDR_WT_X - LG_HDR_MARK_X) : 1;
+      const edge = e => hdr.x + (e - LG_HDR_MARK_X) * sc;
+      let marksMax = edge(LG_MARKS_MAX);
+      const pkgMax = edge(LG_PKG_MAX), descMax = edge(LG_DESC_MAX);
+      // จำนวนหีบห่อชิดขวา ตัวเลขยาว ('1,600 BALE(S)') เริ่มซ้ายกว่าหัว 'PKGS TYPE' ได้ — ขอบ MARKS ต้องห่างหัวนั้น ≥ 20pt
+      if (pkIt) marksMax = Math.min(marksMax, pkIt.x - 20 * sc);
       const cIt = items.find(it => it.x < 100 && /^consignee$/i.test(it.t));
       const nIt = items.find(it => it.x < 100 && /^notify\s*party/i.test(it.t));
-      const cons = cIt && nIt ? joinT(items.filter(it => it.y > cIt.y + 3 && it.y < nIt.y - 2 && it.x < 250).sort((a, b) => a.y - b.y || a.x - b.x)) : "";
+      const cons = cIt && nIt ? joinT(items.filter(it => it.y > cIt.y + 3 && it.y < nIt.y - 2 && it.x < edge(LG_CONS_MAX)).sort((a, b) => a.y - b.y || a.x - b.x)) : "";
       const stIt = items.find(it => /^STATUS\s*:/i.test(it.t));
       let status = "";
       if (stIt) {
         status = joinT(items.filter(it => Math.abs(it.y - stIt.y) < 3 && it.x >= stIt.x - 1).sort((a, b) => a.x - b.x));
         status = status.replace(/^STATUS\s*:\s*/i, "").replace(/"/g, " ").replace(/\s+/g, " ").trim();
       }
-      const hdr = items.find(it => LG_HDR.test(it.t));
-      if (!hdr) return;
       const body = toRows(items.filter(it => it.y > hdr.y + 5 && it.y < footY - 3));
       const band = (lo, hi) => body.map(r => joinT(r.items.filter(it => it.x >= lo && it.x < hi))).filter(Boolean);
-      const marks = band(-1e9, LG_MARKS_MAX).join(" ");
-      const qty = band(LG_MARKS_MAX, LG_PKG_MAX)[0] || "";
-      const descLines = band(LG_PKG_MAX, LG_DESC_MAX);
+      const marks = band(-1e9, marksMax).join(" ");
+      const qty = band(marksMax, pkgMax)[0] || "";
+      const descLines = band(pkgMax, descMax);
       let cont = "";
       for (const t of descLines) if (LG_CONT_LINE.test(t)) { const cm = t.match(CONT_RE); if (cm) cont = cm[0]; }
       const desc = descLines.filter(t => !LG_CONT_LINE.test(t)).join(" ");
-      const wm = band(LG_DESC_MAX, 1e9);
+      const wm = band(descMax, 1e9);
       const gwT = wm.find(t => /KG/i.test(t)), meT = wm.find(t => /CBM|M3/i.test(t));
       const qm = qty.match(QTY_RE);
       const combined = `${marks} ${desc}`;
