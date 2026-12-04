@@ -133,12 +133,23 @@ let files = [];   // {name, size, kind, rows|pages}
 let report = null;
 
 // ---------- อ่านไฟล์ (PDF อ่านด้วย C.pdfPages ใน core.js) ----------
+// MF: เลขที่ Excel แสดงเติม 0 ข้างหน้า (รูปแบบ 0000000) เก็บเป็นข้อความตามที่แสดง ทุกบรรทัด
+// เช่น เซลล์เก็บ 123456 แต่ MF แสดง "0123456" (เลข PO ต่อบรรทัด) — ไม่งั้น 0 หน้าหายแล้ว MARKS ไม่ตรงผิด ๆ
+function keepZeros(ws, rows) {
+  rows.forEach((row, r) => row && row.forEach((v, c) => {
+    if (typeof v !== "number") return;
+    const cell = ws[XLSX.utils.encode_cell({ r, c })];
+    const w = cell && cell.w != null ? String(cell.w).trim() : "";
+    if (/^0\d+$/.test(w) && Number(w) === v) row[c] = w;
+  }));
+  return rows;
+}
 function sheetRows(buf) {
   const wb = XLSX.read(new Uint8Array(buf), { type: "array" });
   const ws = wb.Sheets[wb.SheetNames[0]];
   const ref = XLSX.utils.decode_range(ws["!ref"] || "A1");
   ref.s.r = 0; ref.s.c = 0;            // นับคอลัมน์/แถวจาก A1 เสมอ ให้ตรงกับตำแหน่งจริงในไฟล์
-  return XLSX.utils.sheet_to_json(ws, { header: 1, raw: true, defval: null, range: ref });
+  return keepZeros(ws, XLSX.utils.sheet_to_json(ws, { header: 1, raw: true, defval: null, range: ref }));
 }
 
 async function addFiles(list) {

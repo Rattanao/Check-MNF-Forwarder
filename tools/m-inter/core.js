@@ -359,6 +359,9 @@
       const c = ws[k];
       if (k[0] !== "!" && c && c.t === "n" && c.z && String(c.z).includes("%")) {
         c.t = "s"; c.v = `${+(c.v * 100).toPrecision(6)}%`; delete c.w;
+      } else if (k[0] !== "!" && c && c.t === "n" && c.w != null && /^0\d+$/.test(String(c.w).trim()) && Number(c.w) === c.v) {
+        // keep leading zeros: MF แสดง "0123456" (รูปแบบ 0000000) แต่เซลล์เก็บ 123456 — เก็บตามที่แสดง ทุกบรรทัด
+        c.t = "s"; c.v = String(c.w).trim();
       }
     }
     const ref = XLSX.utils.decode_range(ws["!ref"] || "A1");
