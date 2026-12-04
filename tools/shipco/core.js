@@ -607,6 +607,17 @@
       if (sameDetail(e.marks, m.marks) === false) { mk(["mkE", "mkM"], false); notes.push(`MARKS ไม่เหมือนกัน (ENTER: ${e.marks || "(ว่าง)"} / MANIFEST: ${m.marks || "(ว่าง)"})`); }
       if (sameDetail(e.desc, m.desc) === false) { mk(["dsE", "dsM"], false); notes.push(`DESCRIPTION ไม่เหมือนกัน (ENTER: ${e.desc || "(ว่าง)"} / MANIFEST: ${m.desc || "(ว่าง)"})`); }
 
+      // MF มีเครื่องหมาย '?' (ตัวอักษรที่ระบบ MF เก็บไม่ได้ เช่น soft hyphen / ˚ / É กลายเป็น ?) แต่ ENTER ไม่มี = ไม่ตรง
+      // การเทียบปกติตัดเครื่องหมายทิ้งจึงเคยผ่าน (กฎผู้ใช้ 2026-12-04)
+      const qn = s => (String(s || "").match(/\?/g) || []).length;
+      for (const [a, b, ev, mv, lbl] of [["cneeE", "cneeM", e.cons, m.cons || m.notify, "CONSIGNEE"],
+        ["mkE", "mkM", e.marks, m.marks, "MARKS"], ["dsE", "dsM", e.desc, m.desc, "DESCRIPTION"]]) {
+        if (qn(mv) > qn(ev)) {
+          cs[a] = cs[b] = "diff";
+          notes.push(`${lbl} ไม่ตรง: MF มีเครื่องหมาย ? (${[...new Set(String(mv).match(/\S*\?\S*/g))].join(", ")}) แต่ ENTER ไม่มี — ตัวอักษรใน MF เสีย`);
+        }
+      }
+
       // REEFER / DG
       const reE = e.reefer || "", reM = m.reefer || "", dgE = e.dg || "", dgM = m.dg || "";
       const both = (a, b) => [a ? `ENTER: ${a}` : "", b ? `MANIFEST: ${b}` : ""].filter(Boolean).join(" | ") || "-";

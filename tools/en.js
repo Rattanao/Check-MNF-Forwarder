@@ -9,6 +9,9 @@
   const R = (re, to) => [new RegExp(re, "g"), to];
 
   const RULES = [
+    // ---- MF มี '?' ที่ ENTER ไม่มี (ตัวอักษรเสีย) ----
+    R(`ไม่ตรง: MF มีเครื่องหมาย \\? \\(`, "mismatch: the MF has a ? ("),
+    R(`\\) แต่ ENTER ไม่มี — ตัวอักษรใน MF เสีย`, ") that the ENTER does not have — a broken character in the MF"),
     // ---- Quality: ENTER เป็น Excel ต้นฉบับได้ ; ช่องที่ตรงแสดง - ----
     R(`Excel ต้นฉบับ \\.xlsx`, "the original Excel .xlsx"),
     R(`แยกประเภทไฟล์ให้เอง \\(ตั้งชื่ออะไรก็ได้ — Excel ที่เป็นฟอร์ม ENTER ของ Quality ดูจากเนื้อหา ไม่ต้องจัดหน้า/แปลงเป็น PDF\\)`,
