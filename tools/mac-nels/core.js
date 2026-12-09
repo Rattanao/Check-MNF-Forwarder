@@ -373,7 +373,11 @@
       const cols = { q: (qX != null ? qX : 210) - 5, d: (dX != null ? dX : 320) - 5 };
       const body = items.filter(it => it.y > hdr.y + 3 && it.t !== ":" && !/^TOTAL\b/i.test(it.t));
       const lbl = re => body.filter(it => it.x < cols.q - 50 && re.test(it.t));
-      const consLbls = lbl(LH_CONS), cntrLbls = lbl(LH_CNTR), blLbls = lbl(LH_BL);
+      // ป้ายบล็อกจริงคือ 'CONSIGNEE [n]' — ห้ามนับบรรทัด MARKS ที่ขึ้นต้นด้วยคำว่า CONSIGNEE
+      // (เช่น MARKS 'CONSIGNEE : <ชื่อผู้รับ>' ทำให้บล็อกแตกและสินค้าของ B/L นั้นหาย)
+      // ใช้ 'CONSIGNEE' เปล่า ๆ ได้เฉพาะหน้าที่ไม่มีป้ายแบบมีเลข [n] เลย
+      const numbered = lbl(/^CONSIGNEE\s*\[\d+\]/i);
+      const consLbls = numbered.length ? numbered : lbl(/^CONSIGNEE\s*:?$/i), cntrLbls = lbl(LH_CNTR), blLbls = lbl(LH_BL);
       const used = new Set();
       for (const lc of consLbls) {
         const cy = lc.y;
@@ -483,6 +487,14 @@
 
   function buildReport(MAN, ENT, vessel, manDecl, entDecl, opts) {
     opts = opts || {};
+    // MANIFEST บางรายการพิมพ์จำนวน/ชนิดหีบห่อซ้ำไว้ในวงเล็บต้น DESCRIPTION ('(1 WOODEN CASE) ...') ซึ่งฝั่ง ENTER
+    // อยู่ในคอลัมน์ PACKAGES — ถ้าตรงกับของ ENTER พอดี เติมวงเล็บเดียวกันนำหน้า DESC ของ ENTER (เหมือน build_edi.py)
+    const nz = s => String(s || "").toUpperCase().replace(/[^A-Z0-9]/g, "");
+    for (const bl of Object.keys(ENT)) {
+      const e = ENT[bl], mm = ((MAN[bl] || {}).desc || "").match(/^(\([^()]*\))\s*/);
+      if (mm && e.pkgs && nz(mm[1]) === nz(`${e.pkgs}${e.pkgtype || ""}`) && !(e.desc || "").startsWith("("))
+        e.desc = `${mm[1]} ${e.desc || ""}`.trim();
+    }
     const expectedShed = (opts.expectedShed || "").replace(/\D/g, "").padStart(4, "0").slice(-4);
     const exShed = opts.expectedShed && /\d{3,4}/.test(opts.expectedShed) ? opts.expectedShed.match(/\d{3,4}/)[0].padStart(4, "0") : "";
     const rows = [], crit = [];
