@@ -65,6 +65,7 @@ body.side-closed .side { margin-left: calc(var(--side-w) * -1); }
 .item { display: flex; align-items: center; gap: 14px; padding: 7px 12px; border-radius: 999px; text-decoration: none; color: var(--red); font-size: 14px; font-weight: 700; }
 .item:hover { background: #eef2fb; }
 .item.active { background: var(--active); }
+.item .no { min-width: 22px; margin-right: -8px; text-align: right; color: var(--blue); font-variant-numeric: tabular-nums; }
 .item svg { width: 19px; height: 19px; flex: none; stroke: var(--orange); stroke-width: 2; fill: none; stroke-linecap: round; stroke-linejoin: round; }
 .item.active svg { stroke: var(--blue-dark); }
 .item[hidden] { display: none; }
@@ -214,8 +215,8 @@ const $ = id => document.getElementById(id);
 $("menu").innerHTML = GROUPS.filter(g => !g.hidden).map(g => `
   <div class="group">
     <button class="group-head">${g.name}<svg viewBox="0 0 24 24" fill="none" stroke-linecap="round" stroke-linejoin="round"><path d="M5 15l7-7 7 7"/></svg></button>
-    <div class="items">${g.tools.map(t =>
-      `<a class="item" href="#${t.id}" data-id="${t.id}"><svg viewBox="0 0 24 24">${ICON[t.icon]}</svg>${t.title}</a>`).join("")}
+    <div class="items">${g.tools.map((t, i) =>
+      `<a class="item" href="#${t.id}" data-id="${t.id}"><svg viewBox="0 0 24 24">${ICON[t.icon]}</svg><span class="no">${i + 1}.</span>${t.title}</a>`).join("")}
     </div>
   </div>`).join("");
 
