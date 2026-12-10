@@ -15,7 +15,7 @@
   const NAMES = {
     "able": "Able", "agn": "AGN", "cargoport": "Cargoport", "cms": "CMS", "dsv": "DSV", "eastern-air": "Eastern Air", "freight-links": "Freight Links",
     "gateway": "Gateway", "handle-inter": "Handle Inter", "leo-global": "Leo Global", "lx-pantos": "LX Pantos", "m-corp": "M-CORP", "m-inter": "M INTER", "mac-nels": "MAC-NELS", "orca": "Orca", "penanshin": "Penanshin", "planet": "Planet",
-    "quality": "Quality", "shipco": "Shipco", "sinotrans": "Sinotrans", "union-world": "Union World"
+    "quality": "Quality", "shipco": "Shipco", "sinotrans": "Sinotrans", "top-world": "Top World", "union-world": "Union World"
   };
   const folder = location.pathname.split("/").filter(p => p && p !== "index.html").pop() || "";
   const toolName = NAMES[folder] || document.title.replace(/^check\s+edi\s*/i, "").trim();

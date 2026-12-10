@@ -137,6 +137,11 @@
     R(`ไม่มีเอกสาร ENTER`, "no ENTER document"),
     R(`ไม่พบ B/L นี้ในเอกสาร ENTER`, "this B/L is not in the ENTER"),
     R(`\\(ไม่ระบุใน ENTER\\)`, "(not stated in the ENTER)"),
+    // ---- Top World: ฟอร์มไม่มีเลขตู้ ; ข้อความแจ้งของลูกค้าใต้ CONSIGNEE ----
+    R(`ENTER: ไม่ระบุใน ENTER`, "ENTER: not stated in the ENTER"),
+    R(`ลูกค้าแจ้ง: `, "customer note: "),
+    R(`ฟอร์มนี้ไม่ระบุเลขตู้ จึงแจ้งเตือน CNTR ทุก B/L`, "this form gives no container number, so CNTR is flagged on every B/L"),
+    R(`จดหมาย AMENDMENT ของ Top World Logistics`, "Top World Logistics AMENDMENT letter"),
     R(`SHED NO\\. ไม่ตรง — `, "SHED NO. mismatch — "),
     R(`SHED ที่แจ้ง`, "the given SHED"),
     R(`DG ที่ DISCHARGE LAEM CHABANG`, "DG discharged at LAEM CHABANG"),
@@ -193,6 +198,7 @@
       .replace(/^(?:แบบฟอร์ม )?AMENDMENT ของ (.+)$/, "$1 AMENDMENT")
       .replace(/^'AMENDMENT' ของ (.+)$/, "$1 'AMENDMENT'")
       .replace(/^จดหมายแก้ MANIFEST ของ (.+)$/, "$1 manifest correction letter")
+      .replace(/^จดหมาย AMENDMENT ของ (.+)$/, "$1 AMENDMENT letter")
       .replace(/^ของ (.+)$/, "$1")
       .replace(/ หรือ /g, " or ")
       .replace(/ form form$/, " form");
