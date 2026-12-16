@@ -60,11 +60,13 @@ body.side-closed .side { margin-left: calc(var(--side-w) * -1); }
 .group-head { width: 100%; display: flex; justify-content: space-between; align-items: center; background: none; border: 0; padding: 6px 12px; font-size: 16px; font-weight: 700; color: var(--blue-dark); cursor: pointer; }
 .group-head svg { width: 14px; height: 14px; stroke: var(--blue-dark); stroke-width: 3; transition: transform .15s; }
 .group.closed .group-head svg { transform: rotate(180deg); }
-/* group heading as a label: light-blue band with a red bar on the left */
-.group:not(.featured) > .group-head { position: relative; margin: 0 2px; padding: 8px 12px 8px 18px; border-radius: 10px; background: #eef2fb;
-  font-size: 15px; letter-spacing: .3px; color: var(--blue-dark); }
-.group:not(.featured) > .group-head::before { content: ""; position: absolute; left: 7px; top: 8px; bottom: 8px; width: 4px; border-radius: 4px; background: var(--red); }
-.group:not(.featured) > .group-head:hover { background: #e3e9f7; }
+/* group heading: blue band like the Various Forms card, one-layer icon */
+.group:not(.featured) > .group-head { margin: 0 2px; padding: 9px 14px; gap: 10px; border-radius: 12px; color: #fff; font-size: 15.5px; letter-spacing: .3px;
+  background: linear-gradient(135deg, var(--blue) 0%, #2f5fd0 100%); box-shadow: 0 2px 8px rgba(31,63,148,.3); }
+.group:not(.featured) > .group-head:hover { background: linear-gradient(135deg, var(--blue-dark) 0%, #2a55bd 100%); }
+.group:not(.featured) > .group-head .gh { display: flex; align-items: center; gap: 10px; }
+.group:not(.featured) > .group-head .gh svg { width: 22px; height: 22px; stroke: #fff; stroke-width: 1.8; transform: none; }
+.group:not(.featured) > .group-head > svg { stroke: #fff; }
 .group.closed .items { display: none; }
 .items { margin: 10px 0 18px; display: grid; gap: 2px; }
 .item { display: flex; align-items: center; gap: 14px; padding: 7px 12px; border-radius: 999px; text-decoration: none; color: var(--red); font-size: 14px; font-weight: 700; }
@@ -193,6 +195,7 @@ const ICON = {
   cut:   '<circle cx="6" cy="7" r="2.5"/><circle cx="6" cy="17" r="2.5"/><path d="M8 8.5L20 17M8 15.5L20 7"/>',
   temp:  '<path d="M10 14V5a2 2 0 014 0v9a4 4 0 11-4 0z"/><path d="M12 10v6"/>',
   doc:   '<path d="M7 3h7l4 4v14H7z"/><path d="M14 3v4h4M10 12h5M10 16h5"/>',
+  layer1: '<path d="M12 7l9 5-9 5-9-5z"/>',
   layers: '<path d="M12 3l9 5-9 5-9-5z"/><path d="M3 13l9 5 9-5"/><path d="M3 17.5l9 5 9-5"/>',
   book:  '<path d="M4 5.5A2.5 2.5 0 016.5 3H20v15H6.5A2.5 2.5 0 004 20.5z"/><path d="M4 20.5A2.5 2.5 0 006.5 23H20v-5M8 7h8M8 11h6"/>'
 };
@@ -237,7 +240,7 @@ $("menu").innerHTML = GROUPS.filter(g => !g.hidden).map(g => g.featured ? `
     `<a class="item feat" href="#${t.id}" data-id="${t.id}"><svg viewBox="0 0 24 24">${ICON[t.icon]}</svg><span class="ft"><b>${t.title}</b></span><span class="badge">ALL-IN-ONE</span></a>`).join("")}
   </div>` : `
   <div class="group">
-    <button class="group-head">${g.name}<svg viewBox="0 0 24 24" fill="none" stroke-linecap="round" stroke-linejoin="round"><path d="M5 15l7-7 7 7"/></svg></button>
+    <button class="group-head"><span class="gh"><svg viewBox="0 0 24 24" fill="none" stroke-linecap="round" stroke-linejoin="round">${ICON.layer1}</svg>${g.name}</span><svg viewBox="0 0 24 24" fill="none" stroke-linecap="round" stroke-linejoin="round"><path d="M5 15l7-7 7 7"/></svg></button>
     <div class="items">${g.tools.map((t, i) =>
       `<a class="item" href="#${t.id}" data-id="${t.id}"><svg viewBox="0 0 24 24">${ICON[t.icon]}</svg><span class="no">${i + 1}.</span>${t.title}</a>`).join("")}
     </div>
