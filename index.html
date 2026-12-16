@@ -60,6 +60,11 @@ body.side-closed .side { margin-left: calc(var(--side-w) * -1); }
 .group-head { width: 100%; display: flex; justify-content: space-between; align-items: center; background: none; border: 0; padding: 6px 12px; font-size: 16px; font-weight: 700; color: var(--blue-dark); cursor: pointer; }
 .group-head svg { width: 14px; height: 14px; stroke: var(--blue-dark); stroke-width: 3; transition: transform .15s; }
 .group.closed .group-head svg { transform: rotate(180deg); }
+/* group heading as a label: light-blue band with a red bar on the left */
+.group:not(.featured) > .group-head { position: relative; margin: 0 2px; padding: 8px 12px 8px 18px; border-radius: 10px; background: #eef2fb;
+  font-size: 15px; letter-spacing: .3px; color: var(--blue-dark); }
+.group:not(.featured) > .group-head::before { content: ""; position: absolute; left: 7px; top: 8px; bottom: 8px; width: 4px; border-radius: 4px; background: var(--red); }
+.group:not(.featured) > .group-head:hover { background: #e3e9f7; }
 .group.closed .items { display: none; }
 .items { margin: 10px 0 18px; display: grid; gap: 2px; }
 .item { display: flex; align-items: center; gap: 14px; padding: 7px 12px; border-radius: 999px; text-decoration: none; color: var(--red); font-size: 14px; font-weight: 700; }
@@ -196,7 +201,7 @@ const GROUPS = [
   { name: "All forms in one", featured: true, tools: [
     { id: "various-forms", title: "Various Forms", desc: "Compare the MANIFEST with a bundled ENTER (many forwarders' forms in one PDF) → EDI.xlsx", src: "tools/various-forms/index.html", icon: "layers" }
   ]},
-  { name: "Check EDI by forwarder", tools: [
+  { name: "EDI by forwarder", tools: [
     { id: "able",      title: "Able",      desc: "Compare the MANIFEST (.xls or PDF) with the ENTER (Able form) → EDI.xlsx", src: "tools/able/index.html", icon: "check" },
     { id: "agn",       title: "AGN",       desc: "Compare the MANIFEST with the ENTER (AGN AMENDMENT) → EDI.xlsx", src: "tools/agn/index.html", icon: "check" },
     { id: "cargoport", title: "Cargoport", desc: "Compare the MANIFEST with the ENTER (Cargoport) → EDI.xlsx", src: "tools/cargoport/index.html", icon: "check" },
