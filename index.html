@@ -69,6 +69,17 @@ body.side-closed .side { margin-left: calc(var(--side-w) * -1); }
 .item svg { width: 19px; height: 19px; flex: none; stroke: var(--orange); stroke-width: 2; fill: none; stroke-linecap: round; stroke-linejoin: round; }
 .item.active svg { stroke: var(--blue-dark); }
 .item[hidden] { display: none; }
+/* featured tool (Various Forms): highlighted card above the forwarder list */
+.group.featured { margin: 0 2px 20px; }
+.item.feat { position: relative; gap: 12px; padding: 12px 14px; border-radius: 14px; color: #fff; background: linear-gradient(135deg, var(--blue) 0%, #2f5fd0 100%);
+  box-shadow: 0 3px 10px rgba(31,63,148,.35); border: 2px solid transparent; transition: transform .12s, box-shadow .12s; }
+.item.feat:hover { background: linear-gradient(135deg, var(--blue-dark) 0%, #2a55bd 100%); transform: translateY(-1px); box-shadow: 0 5px 14px rgba(31,63,148,.45); }
+.item.feat.active { border-color: var(--red); background: linear-gradient(135deg, var(--blue-dark) 0%, var(--blue) 100%); }
+.item.feat svg, .item.feat.active svg { width: 26px; height: 26px; stroke: #fff; stroke-width: 1.8; }
+.item.feat .ft { display: grid; line-height: 1.25; min-width: 0; }
+.item.feat .ft b { font-size: 17px; letter-spacing: .2px; }
+.item.feat .ft small { font-size: 12px; font-weight: 600; opacity: .9; }
+.item.feat .badge { position: absolute; top: -9px; right: 10px; background: var(--red); color: #fff; font-size: 10.5px; font-weight: 700; letter-spacing: .5px; padding: 1px 8px; border-radius: 999px; box-shadow: 0 1px 4px rgba(0,0,0,.25); }
 .none { padding: 6px 14px; color: var(--muted); font-size: 14px; }
 
 .main { flex: 1; min-width: 0; display: flex; flex-direction: column; padding: 24px 28px 22px 34px; }
@@ -178,9 +189,14 @@ const ICON = {
   cut:   '<circle cx="6" cy="7" r="2.5"/><circle cx="6" cy="17" r="2.5"/><path d="M8 8.5L20 17M8 15.5L20 7"/>',
   temp:  '<path d="M10 14V5a2 2 0 014 0v9a4 4 0 11-4 0z"/><path d="M12 10v6"/>',
   doc:   '<path d="M7 3h7l4 4v14H7z"/><path d="M14 3v4h4M10 12h5M10 16h5"/>',
+  layers: '<path d="M12 3l9 5-9 5-9-5z"/><path d="M3 13l9 5 9-5"/><path d="M3 17.5l9 5 9-5"/>',
   book:  '<path d="M4 5.5A2.5 2.5 0 016.5 3H20v15H6.5A2.5 2.5 0 004 20.5z"/><path d="M4 20.5A2.5 2.5 0 006.5 23H20v-5M8 7h8M8 11h6"/>'
 };
 const GROUPS = [
+  // featured: shown on top as a highlighted card (no group heading)
+  { name: "All forms in one", featured: true, tools: [
+    { id: "various-forms", title: "Various Forms", tag: "Many forwarders in one ENTER PDF", desc: "Compare the MANIFEST with a bundled ENTER (many forwarders' forms in one PDF) → EDI.xlsx", src: "tools/various-forms/index.html", icon: "layers" }
+  ]},
   { name: "Check EDI by forwarder", tools: [
     { id: "able",      title: "Able",      desc: "Compare the MANIFEST (.xls or PDF) with the ENTER (Able form) → EDI.xlsx", src: "tools/able/index.html", icon: "check" },
     { id: "agn",       title: "AGN",       desc: "Compare the MANIFEST with the ENTER (AGN AMENDMENT) → EDI.xlsx", src: "tools/agn/index.html", icon: "check" },
@@ -203,8 +219,7 @@ const GROUPS = [
     { id: "shipco",    title: "Shipco",    desc: "Compare the MANIFEST with the ENTER (Shipco AMENDMENT) → EDI.xlsx", src: "tools/shipco/index.html", icon: "check" },
     { id: "sinotrans", title: "Sinotrans", desc: "Compare the MANIFEST (.xls or PDF) with the ENTER (SINOTRANS manifest correction letter) → EDI.xlsx", src: "tools/sinotrans/index.html", icon: "check" },
     { id: "top-world", title: "Top World", desc: "Compare the MANIFEST (.xls or PDF) with the ENTER (Top World Logistics AMENDMENT letter) → EDI.xlsx", src: "tools/top-world/index.html", icon: "check" },
-    { id: "union-world", title: "Union World", desc: "Compare the MANIFEST (.xls or PDF) with the ENTER (Union World form) → EDI.xlsx", src: "tools/union-world/index.html", icon: "check" },
-    { id: "various-forms", title: "Various Forms", desc: "Compare the MANIFEST with a bundled ENTER (many forwarders' forms in one PDF) → EDI.xlsx", src: "tools/various-forms/index.html", icon: "check" }
+    { id: "union-world", title: "Union World", desc: "Compare the MANIFEST (.xls or PDF) with the ENTER (Union World form) → EDI.xlsx", src: "tools/union-world/index.html", icon: "check" }
   ]},
   { name: "Guide", hidden: true, tools: [
     { id: "guide", title: "User Guide", desc: "How to use the tools, read the report and fix problems · switch to Thai (ไทย) at the top right", src: "tools/guide.html", icon: "book" }
@@ -213,7 +228,10 @@ const GROUPS = [
 const TOOLS = GROUPS.flatMap(g => g.tools.map(t => ({ ...t, group: g.name })));
 const $ = id => document.getElementById(id);
 
-$("menu").innerHTML = GROUPS.filter(g => !g.hidden).map(g => `
+$("menu").innerHTML = GROUPS.filter(g => !g.hidden).map(g => g.featured ? `
+  <div class="group featured">${g.tools.map(t =>
+    `<a class="item feat" href="#${t.id}" data-id="${t.id}"><svg viewBox="0 0 24 24">${ICON[t.icon]}</svg><span class="ft"><b>${t.title}</b><small>${t.tag}</small></span><span class="badge">ALL-IN-ONE</span></a>`).join("")}
+  </div>` : `
   <div class="group">
     <button class="group-head">${g.name}<svg viewBox="0 0 24 24" fill="none" stroke-linecap="round" stroke-linejoin="round"><path d="M5 15l7-7 7 7"/></svg></button>
     <div class="items">${g.tools.map((t, i) =>
