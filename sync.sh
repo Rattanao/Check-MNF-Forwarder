@@ -13,7 +13,13 @@ while read -r id repo; do
   git clone -q --depth 1 "https://github.com/Rattanao/$repo.git" "$tmp/$id"
   src="$tmp/$id/docs"; [ -f "$src/index.html" ] || src="$tmp/$id"
   rm -rf "tools/$id" && mkdir -p "tools/$id"
-  if [ "$src" = "$tmp/$id/docs" ]; then
+  if [ "$id" = "various-forms" ]; then
+    # ENTER ชุดรวม: หน้าเวปอยู่ที่ root + app/ (app.js, โลโก้) + scripts/*.py ที่หน้าเวปโหลดไปรันใน Pyodide
+    src="$tmp/$id"
+    cp -r "$src/app" "tools/$id/app"
+    cp "$src/guide.html" "tools/$id/guide.html"
+    mkdir -p "tools/$id/scripts" && cp "$src/scripts/bundle_edi.py" "$src/scripts/build_edi.py" "tools/$id/scripts/"
+  elif [ "$src" = "$tmp/$id/docs" ]; then
     cp -r "$src"/. "tools/$id/"        # docs/ ทั้งโฟลเดอร์ (core.js, โลโก้, assets/)
   else
     cp "$src/core.js" "tools/$id/core.js"   # repo ที่วางเวปไว้ที่ root (Cargoport)
@@ -46,4 +52,5 @@ shipco check-edi-Shipco
 sinotrans Sinotrans
 top-world Top-World
 union-world Union-world
+various-forms Various-forms
 EOF
