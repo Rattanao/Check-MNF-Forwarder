@@ -49,6 +49,16 @@
   .opt input { font: inherit; padding: 6px 10px; border: 1px solid var(--line); border-radius: 8px; width: 110px; }
   .rules { font-size: 14px; color: var(--muted); margin: 14px 0 0; line-height: 1.7; }
   .rules code { background: var(--navy-soft); color: var(--navy); padding: 1px 6px; border-radius: 4px; }
+  .guide { margin: 14px 0 0; border: 1px solid var(--line); border-radius: 8px; background: var(--card); font-size: 14px; }
+  .guide > summary { padding: 10px 14px; font-weight: 700; color: var(--navy); cursor: pointer; }
+  .guide details { border-top: 1px solid var(--line); }
+  .guide details > summary { padding: 9px 14px 9px 26px; cursor: pointer; font-weight: 600; color: var(--text); }
+  .guide details[open] > summary { background: var(--navy-soft); color: var(--navy); }
+  .guide ul { margin: 6px 0 10px; padding: 0 16px 0 46px; line-height: 1.7; color: var(--text); }
+  .guide code { background: var(--navy-soft); color: var(--navy); padding: 1px 6px; border-radius: 4px; }
+  .guide .hint { margin: 0; padding: 9px 14px; border-top: 1px solid var(--line); color: var(--red); font-weight: 600; }
+  .sw { padding: 0 6px; border-radius: 4px; font-weight: 600; }
+  .sw.red { background: #fdd7d7; color: #b00000; } .sw.org { background: #fce4d6; color: #9c0006; }
   .msg { color: var(--red); font-weight: 600; margin-top: 10px; white-space: pre-line; }
   .info { display: flex; flex-wrap: wrap; border: 1px solid var(--line); border-radius: 8px; overflow: hidden; margin-bottom: 14px; }
   .info div { padding: 8px 14px; border-right: 1px solid var(--line); }
@@ -100,17 +110,35 @@
       </div>
       <button id="run" disabled>ตรวจสอบ</button>
     </div>
-    <p class="rules">
-      <b>ข้อจำกัด:</b> หน้านี้รองรับเฉพาะ ENTER 'AMENDMENT' ของ H.I.T. INTERCON / Handle Inter (ฟอร์ม [FM-CS-01-05]: B/L CHANGE NO. / MARKS &amp; NUMBERS / QUANTITY / DESCRIPTION / CONSIGNEE / GROSS WEIGHT / Cont No) (ไฟล์ CNTRS ไม่นำมาเทียบ) ·
-      แยกประเภทไฟล์ให้เอง (ตั้งชื่ออะไรก็ได้): .xls/.xlsx และ PDF ที่เป็น CARGO MANIFEST = MANIFEST, PDF อื่น = ENTER ·
-      MANIFEST แบบ PDF ไม่พิมพ์ช่อง ประเทศปลายทาง / CARGO MOVEMENT — B/L ที่ TRANSIT จะขึ้น<b>สีส้ม</b> ให้ตรวจในระบบเอง · ENTER ของเรือลำเดียวกันใส่พร้อมกันได้หลายไฟล์ ·
-      <b>STATUS</b>: CY/CY-CY/FCL/ลากตู้ = <code>CY</code>, LCL/ขน = <code>LCL</code>, CFS/LCL-CFS/เปิดตู้ = <code>LCL/CFS</code> ·
-      <b>MARKS/DESC</b> เทียบเข้ม (ตัดแค่ช่องว่าง/วรรคตอน) ยกเว้น MANIFEST มี *AS PER ATTACHED SHEET* ตรวจแค่ 30 ตัวอักษรแรกก่อนคำนี้ · <b>DG / REEFER / TRANSIT</b> พบฝั่งใดก็เตือนเสมอ ·
-      B/L ที่มีหลายตู้ ต้องตรงกับ MANIFEST ครบทุกตู้ · ข้อความสีแดงที่ลูกค้าพิมพ์ทับ PDF ใช้กับ B/L ของหน้านั้น (ไม่นับตรา <code>CS IMPORT</code> ท้ายหน้า) (ถ้ามีคำว่า <code>ทุก BL</code> ใช้กับทุก B/L) ·
-      <b>SHED / ประเทศปลายทาง / CARGO MOVEMENT / TAX ID</b> ถ้าถูกต้องตามกฎจะแสดง <code>-</code> ·
-      แสดงผลเฉพาะ B/L ที่มีใน ENTER (B/L อื่นของ MANIFEST ทั้งลำเรือไม่แสดง) · ช่องที่ ENTER กับ MANIFEST <b>ตรงกันแสดง <code>-</code></b> เหลือค่าจริงเฉพาะช่องที่ไม่ตรง · <b>B/L ที่มีใน ENTER แต่ไม่มีใน MANIFEST</b> = วิกฤต<br>
-      ไฟล์ถูกประมวลผลในเบราว์เซอร์ของคุณเท่านั้น ไม่มีการอัปโหลดไปที่ใด
-    </p>
+    <details class="guide">
+      <summary>📖 คู่มือ / กฎการตรวจ (กดเพื่อเปิด)</summary>
+      <details><summary>1. ฟอร์มที่รองรับ</summary><ul>
+        <li>หน้านี้รองรับเฉพาะ ENTER 'AMENDMENT' ของ H.I.T. INTERCON / Handle Inter (ฟอร์ม [FM-CS-01-05]: B/L CHANGE NO. / MARKS &amp; NUMBERS / QUANTITY / DESCRIPTION / CONSIGNEE / GROSS WEIGHT / Cont No) (ไฟล์ CNTRS ไม่นำมาเทียบ)</li>
+      </ul></details>
+      <details><summary>2. ไฟล์ที่ต้องใส่</summary><ul>
+        <li>แยกประเภทไฟล์ให้เอง (ตั้งชื่ออะไรก็ได้): .xls/.xlsx และ PDF ที่เป็น CARGO MANIFEST = MANIFEST, PDF อื่น = ENTER</li>
+        <li>MANIFEST แบบ PDF ไม่พิมพ์ช่อง ประเทศปลายทาง / CARGO MOVEMENT — B/L ที่ TRANSIT จะขึ้น<span class="sw org">สีส้ม</span> ให้ตรวจในระบบเอง</li>
+        <li>ENTER ของเรือลำเดียวกันใส่พร้อมกันได้หลายไฟล์</li>
+      </ul></details>
+      <details><summary>3. กฎการเทียบ</summary><ul>
+        <li><b>STATUS</b>: CY/CY-CY/FCL/ลากตู้ = <code>CY</code>, LCL/ขน = <code>LCL</code>, CFS/LCL-CFS/เปิดตู้ = <code>LCL/CFS</code></li>
+        <li><b>MARKS/DESC</b> เทียบเข้ม (ตัดแค่ช่องว่าง/วรรคตอน) ยกเว้น MANIFEST มี *AS PER ATTACHED SHEET* ตรวจแค่ 30 ตัวอักษรแรกก่อนคำนี้</li>
+        <li><b>DG / REEFER / TRANSIT</b> พบฝั่งใดก็เตือนเสมอ</li>
+        <li>B/L ที่มีหลายตู้ ต้องตรงกับ MANIFEST ครบทุกตู้</li>
+      </ul></details>
+      <details><summary>4. ข้อความสีแดงที่ลูกค้าพิมพ์ทับ</summary><ul>
+        <li>ข้อความสีแดงที่ลูกค้าพิมพ์ทับ PDF ใช้กับ B/L ของหน้านั้น (ไม่นับตรา <code>CS IMPORT</code> ท้ายหน้า) (ถ้ามีคำว่า <code>ทุก BL</code> ใช้กับทุก B/L)</li>
+      </ul></details>
+      <details><summary>5. SHED / ประเทศปลายทาง / CARGO MOVEMENT</summary><ul>
+        <li><b>SHED / ประเทศปลายทาง / CARGO MOVEMENT / TAX ID</b> ถ้าถูกต้องตามกฎจะแสดง <code>-</code></li>
+      </ul></details>
+      <details><summary>6. อ่านผลการตรวจ</summary><ul>
+        <li>แสดงผลเฉพาะ B/L ที่มีใน ENTER (B/L อื่นของ MANIFEST ทั้งลำเรือไม่แสดง)</li>
+        <li>ช่องที่ ENTER กับ MANIFEST <b>ตรงกันแสดง <code>-</code></b> เหลือค่าจริงเฉพาะช่องที่ไม่ตรง</li>
+        <li><b>B/L ที่มีใน ENTER แต่ไม่มีใน MANIFEST</b> = วิกฤต</li>
+      </ul></details>
+      <p class="hint">ไฟล์ถูกประมวลผลในเบราว์เซอร์ของคุณเท่านั้น ไม่มีการอัปโหลดไปที่ใด</p>
+    </details>
     <div class="msg" id="msg"></div>
   </section>
 

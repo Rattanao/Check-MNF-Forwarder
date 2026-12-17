@@ -55,6 +55,15 @@
     R(`^ล้างไฟล์และผลลัพธ์ทั้งหมด เริ่มใหม่$`, "Remove all files and results and start again"),
     R(`^คู่มือการใช้งาน / ดาวน์โหลดโปรแกรม$`, "User guide / download the program"),
 
+    // ---- คู่มือแบบกดเปิด (หัวข้อ) ----
+    R(`^📖 คู่มือ / กฎการตรวจ \\(กดเพื่อเปิด\\)$`, "📖 Guide / check rules (click to open)"),
+    R(`^(\\d+)\\. ฟอร์มที่รองรับ$`, "$1. Supported form"),
+    R(`^(\\d+)\\. ไฟล์ที่ต้องใส่$`, "$1. Files to add"),
+    R(`^(\\d+)\\. กฎการเทียบ$`, "$1. Comparison rules"),
+    R(`^(\\d+)\\. ข้อความสีแดงที่ลูกค้าพิมพ์ทับ$`, "$1. Red text typed by the customer"),
+    R(`^(\\d+)\\. SHED / ประเทศปลายทาง / CARGO MOVEMENT$`, "$1. SHED / destination country / CARGO MOVEMENT"),
+    R(`^(\\d+)\\. อ่านผลการตรวจ$`, "$1. Reading the results"),
+
     // ---- ย่อหน้ากฎของแต่ละหน้า ----
     R(`หน้านี้รองรับเฉพาะ ENTER `, "This page supports only the ENTER "),
     R(`หน้านี้รองรับเฉพาะ`, "This page supports only the "),
