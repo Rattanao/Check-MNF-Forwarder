@@ -63,12 +63,24 @@ CONT_RE    = re.compile(r'[A-Z]{4}\d{6,7}')                      # เลขต�
 TRANSIT_RE = re.compile(r'IN[\s-]?TRANSIT|TRANS[\s-]?S?HIP(?:MENT)?|TRANSIT\s*PORT', re.I)
 # [bundle-enter-check] 2026-11-27: MF 'CLASS: 9, UN: 3077HS CODE' (มี ':' และ HS ติดท้าย) ก็เป็น DG
 # [bundle-enter-check] MF พิมพ์ติดกัน 'H1234UN 3077' (KMGY 2026-12-11) — UN หลังตัวเลขก็นับ
-DG_RE      = re.compile(r'\bCLASS\s*:?\s*[0-9]|(?:\b|(?<=\d))UN\s*[-: ]?\s*\d{4}(?!\d)', re.I)
+DG_RE      = re.compile(r'\bCLASS+\s*:?\s*[0-9]|(?:\b|(?<=\d))UN\s*[-: ]?\s*\d{4}(?!\d)', re.I)
 
 
 def find_dg(*txts):
     for t in txts:
         if t and DG_RE.search(t):
+            # [bundle-enter-check] 'UN NO/CLASS:1993/3' = UN 1993 CLASS 3 (WIDE LOGISTICS, SWVG 2026-12-17 หน้า 18)
+            # — เดิมอ่าน CLASS เป็น '1' (ตัวแรกของ 1993) และหาเลข UN ไม่เจอ
+            uc = re.search(r'UN\s*NO\.?\s*/\s*CLASS\s*:?\s*(\d{4})\s*/\s*([0-9](?:\.[0-9])?)', t, re.I)
+            if uc:
+                return f'CLASS {uc.group(2)} UN {uc.group(1)}'
+            # [bundle-enter-check] ผู้ใช้ 2026-12-17 (SWVG 'CLASSS 3 / UN 1234'): ต้องเป็น CLASS เท่านั้น —
+            # สะกดผิด (CLASSS) เก็บคำที่พิมพ์ไว้ตามจริง แล้ว build_report เตือนในช่อง DG
+            bad = re.search(r'\bCLAS{3,}\s*:?\s*([0-9](?:\.[0-9])?)', t, re.I)
+            if bad:
+                un = re.search(r'UN\s*(?:NO\.?\s*)?[-: ]?\s*(\d{4})(?!\d)', t, re.I)
+                return ' '.join(x for x in (re.sub(r'\s*:?\s*$', '', bad.group(0).upper().split(bad.group(1))[0]) + ' ' + bad.group(1),
+                                            (f'UN {un.group(1)}' if un else '')) if x)
             cl = re.search(r'CLASS\s*:?\s*([0-9](?:\.[0-9])?)', t, re.I) \
                 or re.search(r'\bCL\.?\s?([0-9](?:\.[0-9])?)\b', t, re.I)   # [bundle-enter-check] CL9 = CLASS 9 (2026-11-27)
             # [bundle-enter-check] 'UN NO. 3082' / 'UN NO.: 2922' = เลข UN (ผู้ใช้ยืนยัน 2026-12-04 KMBK หน้า 34)
@@ -1731,7 +1743,11 @@ def parse_enter_layout_j(doc, bl_re, ent_annot):
         mmax = min(_LJ_MARKS_MAX, hx.get('NO PACKAGES', 1e9) - 5)
         pmax = min(_LJ_PKG_MAX, hx.get('DESCRIPTION OF GOODS', 1e9) - 5)
         marks = ' '.join(t.strip() for y, x, t in body if x < mmax)
-        qty_line = next((t.strip() for y, x, t in body if mmax <= x < pmax), '')
+        # [bundle-enter-check] จำนวนกับชนิดหีบห่อเป็น 2 ข้อความที่ y ต่างกันเล็กน้อย ('CARTONS' y346.5 มาก่อน '3' y347.2
+        # — SWVG 2026-12-17 หน้า 12, 38 ได้แค่ 'CARTONS') → รวมทุกข้อความในคอลัมน์ที่อยู่แถวเดียวกัน เรียงซ้าย→ขวา
+        _q0 = next(((y, x, t) for y, x, t in body if mmax <= x < pmax), None)
+        qty_line = ' '.join(t.strip() for y, x, t in sorted((it for it in body if mmax <= it[1] < pmax
+                                                              and abs(it[0] - _q0[0]) < 3), key=lambda it: it[1])) if _q0 else ''
         desc = ' '.join(t.strip() for y, x, t in body if x >= pmax)
         wrow = sorted((x, t) for y, x, t in items if abs(y - w_row[0]) < 4)
         kgs_x = next((x for x, t in wrow if t.strip().upper().startswith('KGS')), 1e9)
@@ -2855,6 +2871,9 @@ def build_report(MAN, ENT, vessel, man_declared, ent_declared, outpath):
         # ผู้ใช้ 2026-11-27: ENTER ต้องระบุ CLASS และ UN ครบตามที่ MF มี — ขาด = เตือน
         dg_ok = bool(dg_e and dg_m and (_un(dg_m) or _cl(dg_m)) and _un(dg_e) == _un(dg_m)
                      and (not _cl(dg_m) or _cl(dg_e) == _cl(dg_m)))
+        _dg_typo = [f'{w} {x}' for w, x in (('ENTER', dg_e), ('MANIFEST', dg_m)) if re.search(r'\bCLAS{3,}', x, re.I)]
+        if _dg_typo:
+            dg_ok = False     # ผู้ใช้ 2026-12-17: CLASS เท่านั้น — 'CLASSS' = สะกดผิด ต้องเตือน
         _dg_miss = [x for x, f in (('CLASS', _cl), ('UN', _un)) if f(dg_m) and not f(dg_e)] if dg_m else []
         if reefer_ok and MF_ORDER:
             if _vent:
@@ -2883,8 +2902,11 @@ def build_report(MAN, ENT, vessel, man_declared, ent_declared, outpath):
             tail = 'อีกฝั่งไม่ระบุ ; ' if bool(dg_e) != bool(dg_m) else ''
             if MF_ORDER and _dg_miss:
                 tail = f"ENTER ไม่ระบุ {' / '.join(_dg_miss)} ; "
+            if _dg_typo:
+                tail = f"สะกดผิด ต้องเป็น CLASS ({' / '.join(_dg_typo)}) ; "
             notes.append(f"DG {dg} — {tail}ต้องสำแดงวัตถุอันตราย (CLASS/UN) + แนบ MSDS/DGD")
-            urgent.append(f"{WARN} DG ENTER ไม่ระบุ {' / '.join(_dg_miss)}" if MF_ORDER and _dg_miss
+            urgent.append(f"{WARN} DG สะกดผิด (ต้องเป็น CLASS)" if _dg_typo
+                          else f"{WARN} DG ENTER ไม่ระบุ {' / '.join(_dg_miss)}" if MF_ORDER and _dg_miss
                           else f"{WARN} DG {dg_e or dg_m}")
         else:
             mk(22, True)
@@ -3003,8 +3025,14 @@ def build_report(MAN, ENT, vessel, man_declared, ent_declared, outpath):
         # [bundle-enter-check] ผู้ใช้ 2026-11-27: "ช่องที่ตรงกันอื่น ๆ ให้ใส่ - ด้วย" — คู่ ENTER/MANIFEST ที่ตรงกัน
         # (CNEE, CNTR, TOTAL PKG, PKG., G.W., MEAS., MARKS, DESC.) แสดง '-' ทั้ง 2 ช่อง ; ไม่ตรง = ค่าจริง + แดง/ส้ม.
         # แถวที่อ่านด้วย OCR คงค่าไว้ (ต้องตรวจด้วยตา)
-        if MF_ORDER and not e.get('ocr'):
-            for a_, b_ in ((3, 4), (5, 6), (9, 11), (10, 12), (13, 14), (15, 16), (17, 18), (19, 20)):
+        # [bundle-enter-check] ผู้ใช้ 2026-12-17 (SWVG WIDE LOGISTICS): ช่องที่อ่านจากข้อความจริงของหน้า (ไม่ใช่ OCR ของภาพ)
+        # เช่น 'CONSIGNEE : …' ใต้ภาพตาราง ตรงกัน = '-' เหมือนแถวปกติ ; ช่องที่มาจากภาพยังคงค่าไว้ให้ตรวจด้วยตา
+        _pairs = ((3, 4), (5, 6), (9, 11), (10, 12), (13, 14), (15, 16), (17, 18), (19, 20))
+        if MF_ORDER and e.get('ocr') and e.get('text_fields'):
+            _fc = {'cons': (3, 4), 'cont': (5, 6)}
+            _pairs = tuple(_fc[f] for f in e['text_fields'] if f in _fc)
+        if MF_ORDER and (not e.get('ocr') or e.get('text_fields')):
+            for a_, b_ in _pairs:
                 if cs.get(a_) == 'ok' and cs.get(b_) == 'ok' and row[a_ - 1] not in (None, '') \
                         and row[b_ - 1] not in (None, ''):
                     row[a_ - 1] = row[b_ - 1] = '-'

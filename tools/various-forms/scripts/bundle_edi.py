@@ -132,6 +132,92 @@ def page_lines(pg):
 IMG_OCR_PAGES = set()        # หน้า (1-based) ที่มีภาพวางทับข้อความ — ค่าในภาพอ่านด้วย OCR
 
 
+_CARGO_NUM = re.compile(r'\d[\d,.]*\s*(?:KGS?|CBM|M3|PALLETS?|CARTONS?|CTNS?|PKGS?|PACKAGES?|CASES?|BAGS?|DRUMS?)\b', re.I)
+
+
+def _img_red_rects(pg, dpi=150):
+    """กรอบสีแดงสดที่อยู่ "ในภาพ" — จุดแดงที่ติดกันจริง (ไม่รวมกรอบที่อยู่ชิดกันแบบ ink_rects ซึ่งรวมกรอบ MARKS
+       กับกรอบจำนวนหีบห่อที่ห่างกันไม่ถึง 4pt เป็นกรอบเดียว — SWVG 2026-12-17 หน้า 19) ; พิกัด pt"""
+    try:
+        pix = pg.get_pixmap(dpi=dpi, colorspace=pymupdf.csRGB)
+    except Exception:
+        return []
+    W, H, n, s = pix.width, pix.height, pix.n, pix.samples
+    red = set()
+    for y in range(H):
+        row = y * pix.stride
+        for x in range(W):
+            i = row + x * n
+            if s[i] > 170 and s[i + 1] < 110 and s[i + 2] < 110:
+                red.add((x, y))
+    seen, out, k = set(), [], 72 / dpi
+    for p0 in red:
+        if p0 in seen:
+            continue
+        st, cnt = [p0], 0
+        seen.add(p0)
+        x0 = x1 = p0[0]
+        y0 = y1 = p0[1]
+        while st:
+            x, y = st.pop()
+            cnt += 1
+            x0, y0, x1, y1 = min(x0, x), min(y0, y), max(x1, x), max(y1, y)
+            for dx in (-1, 0, 1):
+                for dy in (-1, 0, 1):
+                    q = (x + dx, y + dy)
+                    if q in red and q not in seen:
+                        seen.add(q)
+                        st.append(q)
+        r = pymupdf.Rect(x0 * k, y0 * k, (x1 + 1) * k, (y1 + 1) * k)
+        if cnt >= 20 and r.width >= 30 and r.height >= 10:
+            out.append(r)
+    return out
+
+
+def _img_letter_boxes(pg, ls, rec):
+    """จดหมาย WIDE LOGISTICS (SWVG 2026-12-17 หน้า 17-20): ภาพตารางที่วางในจดหมายมีกรอบแดงของลูกค้า "ในภาพ"
+       (ไม่ใช่ annotation / เส้นใน PDF) รอบ MARKS และบรรทัดชื่อสินค้า → ตรวจเฉพาะข้อความในกรอบ แบบกรอบแดงบน B/L
+       (กรอบที่ครอบจำนวนหีบห่อ / น้ำหนัก / CBM ไม่ใช่กรอบ MARKS/DESC)"""
+    img = [l for l in ls if l.get('img_ocr')]
+    if not img:
+        return
+    rs = _img_red_rects(pg)
+    # กลางบรรทัดต้องอยู่ในกรอบจริง (แนวตั้งไม่เผื่อ) — บรรทัด '2 PALLETS (32 C/T) OF' ชิดขอบบนกรอบชื่อสินค้า (หน้า 20)
+    inr = lambda l, r: r.x0 - 2 <= (l['x'] + l['x1']) / 2 <= r.x1 + 2 and r.y0 <= l['y'] + 4 <= r.y1
+    _unit = re.compile(r'\W*(?:PALLETS?|CARTONS?|CTNS?|KGS?|CBM|M3|PKGS?|PACKAGES?)\W*', re.I)
+    rs = [r for r in rs if not any(inr(l, r) and (_CARGO_NUM.search(l['t']) or _unit.fullmatch(l['t'])) for l in img)]
+    got = {}
+    for k in ('marks', 'desc'):
+        txt = rec.get(k) or ''
+        bx = [r for r in rs if any(inr(l, r) and len(l['t'].strip()) >= 4 and l['t'] in txt for l in img)]
+        lines = [l for l in sorted(img, key=lambda l: (l['y'], l['x'])) if any(inr(l, r) for r in bx)]
+        if lines:
+            rec[k + '_boxed'], rec[k + '_boxed_full'] = ' '.join(l['t'] for l in lines), txt
+            got[k] = [tuple(r) for r in bx]
+    if got:
+        rec['boxed_letter'] = True
+        rec['_imgbox'] = (pg.parent.name, pg.number, got)
+
+
+def _imgbox_alts(src, k):
+    """ข้อความในกรอบแดงของภาพ อ่านซ้ำด้วย OCR ที่ 200 / 400 dpi (OCR รอบแรกอ่านบางคำหาย เช่น '-TH-')"""
+    if not src or BROWSER_OCR is not None or k not in src[2]:
+        return []
+    path, pno, got = src
+    try:
+        pg = pymupdf.open(path)[pno]
+    except Exception:
+        return []
+    rs = [pymupdf.Rect(r) for r in got[k]]
+    inr = lambda l, r: r.x0 - 2 <= (l['x'] + l['x1']) / 2 <= r.x1 + 2 and r.y0 <= l['y'] + 4 <= r.y1
+    out = []
+    for d in (200, 400):
+        ol = [l for l in ocr_page(pg, d) if any(inr(l, r) for r in rs)]
+        if ol:
+            out.append(' '.join(_ocr_num(l['t']) for l in sorted(ol, key=lambda l: (l['y'], l['x']))))
+    return out
+
+
 def _covering_images(pg):
     """ภาพขนาดใหญ่ที่วาดหลังข้อความและทับบรรทัดข้อความอย่างน้อย 2 บรรทัด (ภาพพื้นหลัง/โลโก้ที่วาดก่อน = ไม่นับ)"""
     try:
@@ -2633,6 +2719,23 @@ def parse_enter_bundle(path, bl_re, man_bls=()):
                     rec.pop('attached_desc', None)
                 if not rec.get('attached_sheet'):
                     apply_profile(rec, ls, an)
+                if p in IMG_OCR_PAGES and len(recs) == 1:
+                    _img_letter_boxes(doc[p - 1], ls, rec)
+                    # ผู้รับ / เลขตู้ ที่อ่านจากข้อความจริงของจดหมาย (ไม่ใช่ในภาพ) → ตรงกันแสดง '-' (ผู้ใช้ 2026-12-17)
+                    _txt = [l for l in ls if not l.get('img_ocr')]
+                    _nz = lambda v: re.sub(r'[^A-Z0-9]', '', str(v or '').upper())
+                    rec['text_fields'] = [f for f in ('cons', 'cont') if rec.get(f) and any(
+                        _nz(rec[f].split(';')[0]) in _nz(l['t']) for l in _txt)]
+                    if not rec.get('dg'):
+                        # DG ในภาพ ('ABC - DANGEROUS GOODS UN NO/CLASS:1234/3' — SWVG หน้า 18) — เดิม ENTER ไม่มี DG
+                        rec['dg'] = be.find_dg(rec.get('desc_boxed') or rec.get('desc') or '')
+                    if rec.get('pkgs') is None:
+                        # OCR แยก '18' กับ 'PALLETS' เป็น 2 บรรทัด (SWVG หน้า 18) → รวมบรรทัดแนวเดียวกันแล้วหาจำนวนหีบห่อ
+                        for _row in _ocr_rows([l for l in ls if l.get('img_ocr')]):
+                            _m = _OCR_PKG_RE.search(_ocr_num(_row).replace('(S)', 'S'))
+                            if _m:
+                                rec['pkgs'], rec['pkgtype'] = int(_m.group(1).replace(',', '')), _m.group(2)
+                                break
                 if bl in LETTERS:              # B/L เดียวกันหลายหน้า: เติมช่องที่ยังว่าง ไม่ทับของเดิม
                     lr = LETTERS[bl]
                     lr['pages'] = sorted(set(lr['pages'] + rec['pages']))
@@ -3053,6 +3156,10 @@ def _ocr_bl(lines, man_bls):
             for b in man_bls:
                 # OCR อาจอ่านเลข B/L ติดกับข้อความถัดไป ('HASLC0000000000THSC' = HASLC00000000000 + 'THS C…')
                 d = min(_lev(cand, b), _lev(cand[:len(b)], b) + 0.5 if len(cand) > len(b) else 99)
+                # ตัวอักษรท้าย B/L ย่อยที่ OCR อ่านเป็นตัวเลข ('…2727I' → '…27271' — SWVG 2026-12-17 หน้า 5)
+                # = ตรงพอดี (เดิมได้ B/L หลัก '…2727' ระยะ 0.5 จึงถูกนับเป็นสำเนาของ B/L หลัก)
+                if _ocr_suffix_eq(cand, b):
+                    d = 0
                 if d <= 2:
                     best.append((d, b))
     cset = set()
@@ -3096,6 +3203,13 @@ def _ocr_kgs(t):
     return t
 
 
+def _ocr_suffix_eq(cand, b):
+    """B/L ย่อยที่ตัวอักษรท้ายถูก OCR อ่านเป็นเลขที่หน้าตาเหมือนกัน ('…2727I' อ่านได้ '…27271' — SWVG 2026-12-17
+       หน้า 5) = ตรงพอดี (ระยะ 0) ; เดิมได้ระยะ 1 เท่ากับ B/L ย่อยทุกตัว (…2727A–I) และ B/L หลัก จึงเลือกไม่ได้"""
+    return len(b) > 1 and b[-1].isalpha() and len(cand) == len(b) and cand[:-1] == b[:-1] \
+        and cand[-1] == {'I': '1', 'L': '1', 'O': '0', 'S': '5', 'B': '8', 'G': '6', 'Z': '2'}.get(b[-1])
+
+
 def _ocr_bl_pick(val, blk_txt, pool, taken=()):
     """เลข B/L ในใบแนบหลาย B/L (OCR อาจทำตัวท้ายหาย/อ่าน I เป็น 1, O เป็น 0: '…0000' '…00001' '…00000')
        → B/L ใน MF ที่ใกล้ที่สุด ถ้าใกล้พอ ๆ กันหลายตัว เลือกตัวที่ชื่อผู้รับใน MF อยู่ในชุดนั้น"""
@@ -3107,7 +3221,7 @@ def _ocr_bl_pick(val, blk_txt, pool, taken=()):
             for cand in {'HASL' + g1 + raw.translate(_OCR_DIGIT).replace('L', '1'),
                          'HASL' + g1 + raw[:-1].translate(_OCR_DIGIT).replace('L', '1') + raw[-1]}:
                 for b in pool:
-                    d = _lev(cand, b)
+                    d = 0 if _ocr_suffix_eq(cand, b) else _lev(cand, b)
                     if d <= 2 and b not in taken:
                         cands[b] = min(d, cands.get(b, 9))
     if not cands:
@@ -3532,7 +3646,8 @@ def _subseq_extra(m_txt, e_txt):
 
 
 # ข้อความ DG ใน DESC (ตรวจในช่อง DG แล้ว) — 'UN 3077' 'UN NO: 2265' 'UN NO.: 2922' 'CLASS: 3' 'CLASS:8+6.1' 'CL9' '9/3082'
-_DG_TOK = (r"(?:\b|(?<=\d))UN\s*(?:NO\.?)?\s*[-:.]?\s*\d{4}\b|\bCLASS\s*:?\s*\d(?:\.\d)?(?:\s*\+\s*\d(?:\.\d)?)*"
+# CLASS+ : DG ที่สะกดผิด (CLASSS) ก็ตัดออกจาก DESC — เตือนในช่อง DG แทน (SWVG 2026-12-17)
+_DG_TOK = (r"(?:\b|(?<=\d))UN\s*(?:NO\.?)?\s*[-:.]?\s*\d{4}\b|\bCLASS+\s*:?\s*\d(?:\.\d)?(?:\s*\+\s*\d(?:\.\d)?)*"
            r"|\bCL\.?\s?\d(?:\.\d)?\b|\b\d(?:\.\d)?\s*/\s*\d{4}\b")
 # ประโยค transit ท้าย DESC ('IN TRANSIT SHIPMENT FROM … TO MYANMAR …') — ตรวจในช่อง TRANSIT แล้ว
 _TR_TOK = r"\b(?:CARGO\s+)?(?:IN\s*-?\s*TRANSIT|TRANS-?S?HIPMENT|CARGO\s+TRANSIT\s+TO)\b.*$"   # 'CARGO TRANSIT TO MYANMAR …' CHBA
@@ -3655,7 +3770,8 @@ def apply_bundle_rules(MAN, ENT):
                 e[k + '_attached'] = True
                 e[k] = m[k]
         m = MAN.get(bl)
-        if not m or e.get('src') != 'BLFORM':
+        _ib = e.pop('_imgbox', None)
+        if not m or (e.get('src') != 'BLFORM' and not e.pop('boxed_letter', None)):
             continue
         # กรอบสีแดงของลูกค้า: ตรวจเฉพาะข้อความในกรอบ — ถ้า MF มีข้อความนั้นครบถือว่าตรง
         for k in ('marks', 'desc'):
@@ -3679,7 +3795,17 @@ def apply_bundle_rules(MAN, ENT):
             # MF '… *AS PER ATTACHED SHEET*' → กฎ 30 ตัวอักษรแรก (2026-11-25) ใช้กับข้อความในกรอบด้วย
             _ap = re.search(r'\*?\s*AS\s*PER\s*A\s*T\s*T\s*A\s*C\s*H\s*E\s*D\s*S\s*H\s*E\s*E\s*T\s*S?\s*\*?', str(m.get(k) or ''), re.I)
             _pre = _an(str(m.get(k) or '')[:_ap.start()])[:30] if _ap else ''
-            e[k] = m[k] if _an(_bk) and (_an(_bk) == _an(_mk) or (_pre and _an(_bk).startswith(_pre))) else bx
+            # ข้อความในกรอบที่อ่านด้วย OCR: Ø = 0 และตัวที่ OCR สลับกัน (O/0, I/l/1) ถือว่าเหมือนกัน ; ถ้ายังไม่ตรง
+            # อ่านกรอบซ้ำที่ 200 / 400 dpi — รอบไหนตรง MF ถือว่าตรง (แถวยังเป็นสีส้ม "อ่านด้วย OCR — ตรวจด้วยตา")
+            # ('ABC1234566e1' / 'INV2611-1e4F' — e ระหว่างตัวเลข = 0, job-10 หน้า 40)
+            _on = lambda s: _an(re.sub(r'(?<=\d)[eoøØO](?=\d)', '0', str(s or '')).replace('Ø', '0').replace('ø', '0')
+                                ).translate(str.maketrans('OIL', '011'))
+            _eq = lambda t: _an(t) and (_an(t) == _an(_mk) or (_pre and _an(t).startswith(_pre))
+                                        or (e.get('ocr') and _on(t) == _on(_mk)))
+            _ok = _eq(_bk) or (_ib and e.get('ocr') and any(_eq(t) for t in _imgbox_alts(_ib, k)))
+            e[k] = m[k] if _ok else bx
+        if e.get('src') != 'BLFORM':
+            continue
         # MARKS ไม่ได้ทำเครื่องหมาย (ลูกค้าทำที่ช่องอื่นแล้ว) = ไม่ได้แจ้ง → MF ต้องไม่มี MARKS (ว่าง / N/M) ; มี = เตือน
         um = e.pop('marks_unmarked', None)
         if um is not None and not e.get('marks_inbox') \
@@ -3956,6 +4082,8 @@ def main(argv=None):
     ap.add_argument('--all-mf', action='store_true', help='(ค่าเริ่มต้นอยู่แล้ว) แสดงทุก B/L ของ MF ตามลำดับใน MF')
     ap.add_argument('--enter-only', action='store_true', help='แบบเดิม: ลงผลเฉพาะ B/L ที่มีใน ENTER')
     ap.add_argument('--check-shed', action='store_true', help='แบบเดิม: ตรวจ SHED กับ --shed / กฎ SHED ของ MF')
+    ap.add_argument('--skip-bl', default='', help='ไม่ตรวจ B/L ที่ขึ้นต้นด้วยคำนี้ ทั้งใน ENTER และ MF (คั่นด้วย ,) เช่น HASLS '
+                    '= ไม่ตรวจต้นทาง HO CHI MINH ; HASLK00000000000 = ทั้งชุดใบหลัก + A–I')
     a = ap.parse_args(argv)
     # ผู้ใช้ 2026-11-27: "การตรวจ m/f แยกละฟอร์ม เราจะไม่ตรวจจับ SHED และหาก BL ไหนไม่มี ENTER ให้ใส่สีเหลืองช่อง
     # B/L NO. เรียงลำดับตาม m/f" → ค่าเริ่มต้น: ไม่ตรวจ SHED, แสดงทุก B/L ของ MF ตามลำดับ MF, ไม่มี ENTER = B/L เหลือง
@@ -4016,6 +4144,18 @@ def main(argv=None):
         print('⚠️  MF ฉบับนี้ไม่มีบรรทัด 1) SHED NO. / 2) ประเทศปลายทาง / 3) CARGO MOVEMENT — 3 ช่องนี้เป็นสีส้ม '
               '"ไม่มีใน MF ฉบับนี้" ต้องตรวจในระบบ (ใช้ MF ฉบับที่มีคอลัมน์นี้จะตรวจได้ครบ)')
     ENT, info = parse_enter_bundle(enter, bl_re, MAN)       # dict: ใช้เป็นรายการ B/L และใช้จับคู่จดหมายที่ไม่มีเลข B/L
+    # ผู้ใช้ 2026-12-17 (SAWASDEE VEGA 2615S): "HO CHI MINH ไม่ต้องตรวจ" — ENTER รวมทั้งลำ แต่ MF มีแค่ต้นทาง BUSAN
+    skip = tuple(x.strip().upper() for x in a.skip_bl.split(',') if x.strip())
+    # ผู้ใช้ 2026-12-17 (SWVG): "HASLK00000000000 ไม่ต้องตรวจ" — ชุดนั้น (ใบหลัก + A–I) ตรวจเองด้วยเว็บ edi-Quality
+    # → ตัดออกทั้งจาก ENTER และ MF (ไม่ขึ้นในรายงานเลย) ; อ่าน ENTER ด้วย MF เต็มก่อน เพื่อให้หน้าสแกนจับคู่ B/L ได้ถูก
+    if skip:
+        gone = [b for b in list(ENT) + list(MAN) if b.upper().startswith(skip)]
+        gone = list(dict.fromkeys(gone))
+        for b in gone:
+            ENT.pop(b, None)
+            MAN.pop(b, None)
+        if gone:
+            print(f'ไม่ตรวจ B/L ที่ขึ้นต้น {", ".join(skip)} ตามที่สั่ง ({len(gone)}): {", ".join(gone)}')
     typos = pair_bl_typos(MAN, ENT)
 
     # MANIFEST พิมพ์จำนวน/ชนิดหีบห่อซ้ำในวงเล็บต้น DESCRIPTION ('(5 WOODEN CASE) ...') — เหมือน build_edi.main()
