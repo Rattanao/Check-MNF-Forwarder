@@ -291,6 +291,11 @@ def find_reefer(*txts):
         m = REEFER_RE.search(t or '')
         if m:
             return f'-{m.group(1)}°C'
+    for t in txts:                      # FreeText 'Temp -18.0' / '(Temp -18.0 / Vent Close)' ไม่มีหน่วย (DJCF 2026-12-17)
+        m = re.match(r'^\(?\s*TEMP\.?\s*[:=]?\s*([-+]\s*\d{1,2}(?:\.\d)?)\s*(?:[/)]|$)', (t or '').strip(), re.I)
+        if m:
+            v = m.group(1).replace(' ', '').lstrip('+')
+            return re.sub(r'\.0$', '', v) + '°C'
     for t in txts:                      # 'TEMP: 6 DEGREE C' (find_temp อ่าน DEGREE C ไม่ออก คืนทั้งก้อน)
         m = re.search(r'TEMP\w*\s*[:=]?\s*(\+?\s*\d{1,2}(?:\.\d)?)\s*DEG(?:REES?)?\.?\s*C\b', t or '', re.I)
         if m:
@@ -1135,6 +1140,25 @@ def _label_value(lines, pat):
 # แต่ละบรรทัดใต้หัวตารางลงคอลัมน์ตาม "จุดกึ่งกลาง" ของบรรทัด เทียบกับเส้นแบ่งกึ่งกลางระหว่างหัวคอลัมน์ที่ติดกัน
 # (หัวคอลัมน์มักพิมพ์กึ่งกลางช่อง ส่วนข้อมูลชิดซ้าย — ใช้ x ซ้ายตรง ๆ จะตกผิดช่อง)
 FORM_PROFILES = [
+    # ── DONGJIN CONFIDENT 0155S (DJCF, 2026-12-17) ──
+    # EXIM LOGISTICS 'AMENDMENT': ป้ายซ้าย ค่าขวา — CONSIGNEE / COMMODITY (2 บรรทัด, บรรทัดที่ 2 ชิดซ้ายใต้ป้าย) / QUANTITY /
+    # G.W. / VOLUME / SHIPPING MARK ; FreeText '(Temp -18.0 / Vent Close)' ; 'ลากตู้' + 'STATUS : CY / CY'
+    {'name': 'EXIM LOGISTICS', 'sig': r'EXIM\s+LOGISTICS\s+CO', 'hdr': {}, 'min_hdr': 1,
+     'rx': {'CONS': r'^CONSIGNEE\s+(.+)$', 'PKG': r'^QUANTITY\s+(.+)$', 'GW': r'^G\.\s*W\.\s*([\d,]+\.?\d*)',
+            'MEAS': r'^VOLUME\s+([\d,]+\.?\d*)', 'MARKS': r'^SHIPPING\s+MARKS?\s+(.+)$'},
+     'rx_ml': {'DESC': r'^COMMODITY\s+(.+?)\n(?=QUANTITY\b)'}},
+    # THE M CORP จดหมาย 'AMENDMENT OF MANIFEST' (ไม่ใช่ INBOUND CARGO MANIFEST): ตาราง MARKS / NO . OF P ' KGS /
+    # DESCRIPTION OF PACKAGES AND GOODS / WEIGHT AND MEAS ; ใต้ตาราง 'CONSIGNEE :' / 'CONTAINER NO :' ; FreeText 'Temp -18.0'
+    {'name': 'THE M CORP AMENDMENT', 'sig': r'THE\s+M\s+CORP[\s\S]*\bAMENDMENT\s+OF\s+MANIFEST',
+     'hdr': {'MARKS': 'MARKS', "NO . OF P ' KGS": 'PKG', 'DESCRIPTION OF PACKAGES AND GOODS': 'DESC', 'WEIGHT AND MEAS': 'GW'},
+     'rx': {'CONS': r'^CONSIGNEE\s*:\s*(.+)$'},
+     'stop': r'^(CONSIGNEE|CONTAINER|WE\s)'},
+    # SKY INTER FREIGHT (อีเมล skyinterfreight.com): ตาราง Marks & Nos. / P’Kgs / Description of goods ;
+    # 'Total Gross Weight;    1,234.000KGS' ; 'Consignee’s name : …' ; FreeText ตู้ ; 'Status : ลากตู้'
+    {'name': 'SKY INTER FREIGHT', 'sig': r'skyinterfreight\.com',
+     'hdr': {'Marks & Nos.': 'MARKS', 'P’Kgs': 'PKG', "P'Kgs": 'PKG', 'Description of goods': 'DESC'}, 'min_hdr': 3,
+     'rx': {'GW': r'Gross\s+Weight\s*[;:]\s*([\d,]+\.?\d*)', 'CONS': r'^Consignee\W{0,2}s\s+name\s*:\s*(.+)$'},
+     'stop': r'^(Total|Consignee|We\s)'},
     # ── SAWASDEE BALTIC 2619S (SWBT, 2026-12-02, BKK) ──
     # Maxtop 'AMENDMENT OF MANIFEST': ตาราง MARKS / NO OF P’ KGS. / DESCRIPTION OF GOODS ; ใต้ตาราง 'CONSIGNEE NAME:' /
     # 'STATUS :' + 'CY/CY' (คนละบรรทัด) / 'CONTANIER NO.:' / 'GW : … KGS' / 'CBM : … CBM'
@@ -1534,6 +1558,12 @@ def _rows(lines, tol=4):
 
 def _apply_rx(pf, rec, body):
     rows = _rows(body, pf.get('row_tol', 4))
+    # ค่าหลายบรรทัด: regex บนทุกแถวต่อกันด้วย '\n' (EXIM 'COMMODITY' 2 บรรทัด — DJCF 2026-12-17)
+    for k, pat in pf.get('rx_ml', {}).items():
+        m = re.search(pat, '\n'.join(rows), re.I | re.M | re.S)
+        if m:
+            v = re.sub(r'\s+', ' ', m.group(1)).strip()
+            rec['desc' if k == 'DESC' else 'marks'] = v
     for k, pat in pf.get('rx', {}).items():
         v = next((m.group(1).strip() for r in rows for m in [re.search(pat, r, re.I)] if m), None)
         if not v:
@@ -3639,7 +3669,9 @@ def apply_bundle_rules(MAN, ENT):
             # (เดิม: แค่ MF มีข้อความในกรอบก็ถือว่าตรง) ; ไม่นับ TEMP / VENT / HS CODE ที่ MF ต่อท้ายไว้
             # (ไม่นับ UN / CLASS ด้วย — ตรวจในช่อง DG แล้ว)
             _mk = str(m.get(k) or '')
-            for _rx in (r"(?:SET\s+AT\s+)?TEMP(?:ERATURE)?\s*[:=]?\s*[-+]?\s*\d+(?:\.\d+)?\s*['°]?\s*C?",
+            # _TEMP_TOK หลังแบบเดิม: 'TEMPERATURE OF -18 DEGREES OF CELSIUS' (DJCF 2026-12-17 1101962) ; ถ้าใช้ก่อน
+            # จะเหลือ 'C' ของ "TEMP:0'CVENT:20CBM/H" (ไม่มีช่องว่าง — job-02/07/11/13/17)
+            for _rx in (r"(?:SET\s+AT\s+)?TEMP(?:ERATURE)?\s*[:=]?\s*[-+]?\s*\d+(?:\.\d+)?\s*['°]?\s*C?", _TEMP_TOK,
                         r"VENT(?:ILATION)?\s*[:=]?\s*(?:CLOSED?|OPEN|[\d.]+\s*(?:CBM\s*/\s*H(?:R)?|%)?)",
                         r"\bHS\s*(?:CODE)?\s*[:.]?\s*[\d.]+", _DG_TOK, r"^\s*\([\d,]+\s+[A-Z][A-Z() ]*\)", _TR_TOK):
                 _mk = re.sub(_rx, ' ', _mk, flags=re.I)
