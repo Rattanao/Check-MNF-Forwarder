@@ -63,7 +63,8 @@ CONT_RE    = re.compile(r'[A-Z]{4}\d{6,7}')                      # เลขต�
 TRANSIT_RE = re.compile(r'IN[\s-]?TRANSIT|TRANS[\s-]?S?HIP(?:MENT)?|TRANSIT\s*PORT', re.I)
 # [bundle-enter-check] 2026-11-27: MF 'CLASS: 9, UN: 3077HS CODE' (มี ':' และ HS ติดท้าย) ก็เป็น DG
 # [bundle-enter-check] MF พิมพ์ติดกัน 'H1234UN 3077' (KMGY 2026-12-11) — UN หลังตัวเลขก็นับ
-DG_RE      = re.compile(r'\bCLASS+\s*:?\s*[0-9]|(?:\b|(?<=\d))UN\s*[-: ]?\s*\d{4}(?!\d)', re.I)
+# [bundle-enter-check] MF 'UN NO: 1234CLASS 8' (CLASS ติดเลข UN, มี 'NO:') ก็เป็น DG (SWVG VN 2026-12-18)
+DG_RE      = re.compile(r'(?:\b|(?<=\d))CLASS+\s*(?:NO\.?\s*)?:?\s*[0-9]|(?:\b|(?<=\d))UN\s*(?:NO\.?\s*)?[-: ]?\s*\d{4}(?!\d)', re.I)
 
 
 def find_dg(*txts):
@@ -74,14 +75,15 @@ def find_dg(*txts):
             uc = re.search(r'UN\s*NO\.?\s*/\s*CLASS\s*:?\s*(\d{4})\s*/\s*([0-9](?:\.[0-9])?)', t, re.I)
             if uc:
                 return f'CLASS {uc.group(2)} UN {uc.group(1)}'
-            # [bundle-enter-check] ผู้ใช้ 2026-12-17 (SWVG 'CLASSS 3 / UN 1234'): ต้องเป็น CLASS เท่านั้น —
+            # [bundle-enter-check] ผู้ใช้ 2026-12-17 (SWVG 1101258 'CLASSS 3 / UN 1234'): ต้องเป็น CLASS เท่านั้น —
             # สะกดผิด (CLASSS) เก็บคำที่พิมพ์ไว้ตามจริง แล้ว build_report เตือนในช่อง DG
             bad = re.search(r'\bCLAS{3,}\s*:?\s*([0-9](?:\.[0-9])?)', t, re.I)
             if bad:
                 un = re.search(r'UN\s*(?:NO\.?\s*)?[-: ]?\s*(\d{4})(?!\d)', t, re.I)
                 return ' '.join(x for x in (re.sub(r'\s*:?\s*$', '', bad.group(0).upper().split(bad.group(1))[0]) + ' ' + bad.group(1),
                                             (f'UN {un.group(1)}' if un else '')) if x)
-            cl = re.search(r'CLASS\s*:?\s*([0-9](?:\.[0-9])?)', t, re.I) \
+            # [bundle-enter-check] 'CLASS NO.:6.1' (job-06 MF) = CLASS 6.1
+            cl = re.search(r'CLASS\s*(?:NO\.?\s*)?:?\s*([0-9](?:\.[0-9])?)', t, re.I) \
                 or re.search(r'\bCL\.?\s?([0-9](?:\.[0-9])?)\b', t, re.I)   # [bundle-enter-check] CL9 = CLASS 9 (2026-11-27)
             # [bundle-enter-check] 'UN NO. 3082' / 'UN NO.: 2922' = เลข UN (ผู้ใช้ยืนยัน 2026-12-04 KMBK หน้า 34)
             un = re.search(r'UN\s*(?:NO\.?\s*)?[-: ]?\s*(\d{4})(?!\d)', t, re.I) or re.search(r'UN\s*[- ]?\s*(\d{3,4})', t, re.I)
@@ -1742,6 +1744,11 @@ def parse_enter_layout_j(doc, bl_re, ent_annot):
         hx = {t.upper(): x for y, x, t in items if abs(y - hdr_y) < 3}
         mmax = min(_LJ_MARKS_MAX, hx.get('NO PACKAGES', 1e9) - 5)
         pmax = min(_LJ_PKG_MAX, hx.get('DESCRIPTION OF GOODS', 1e9) - 5)
+        # [bundle-enter-check] จำนวนชิดขวาเลยหัว 'NO PACKAGES' ไปทางซ้าย ('123' x192 / หัว x210 — SWVG VN 2026-12-18 หน้า 36)
+        # → ตัวเลขล้วนที่อยู่ติดขอบคอลัมน์ (ห่าง ≤ 45pt) และมีข้อความในคอลัมน์จำนวนแถวเดียวกัน = จำนวน ไม่ใช่ MARKS
+        _qrow = [y for y, x, t in body if mmax <= x < pmax]
+        body = [(y, (mmax if (mmax - 45 <= x < mmax and re.fullmatch(r'[\d,]+', t.strip())
+                              and any(abs(y - qy) < 3 for qy in _qrow)) else x), t) for y, x, t in body]
         marks = ' '.join(t.strip() for y, x, t in body if x < mmax)
         # [bundle-enter-check] จำนวนกับชนิดหีบห่อเป็น 2 ข้อความที่ y ต่างกันเล็กน้อย ('CARTONS' y346.5 มาก่อน '3' y347.2
         # — SWVG 2026-12-17 หน้า 12, 38 ได้แค่ 'CARTONS') → รวมทุกข้อความในคอลัมน์ที่อยู่แถวเดียวกัน เรียงซ้าย→ขวา
@@ -1764,6 +1771,10 @@ def parse_enter_layout_j(doc, bl_re, ent_annot):
         cm = CONT_RE.search(val('CONTAINER NO'))
         cont = cm.group(0) if cm else ''
         status = re.sub(r'\s+', ' ', val('STATUS')).strip()
+        # [bundle-enter-check] ไม่มีป้าย STATUS — 'ลากตู้' พิมพ์ในแถว CONTAINER NO (SWVG VN 2026-12-18 หน้า 36)
+        if not status and re.search(r'ลากตู้|เปิดตู้|\bCY\b|\bCFS\b', val('CONTAINER NO')):
+            status = re.sub(r'\s+', ' ', CONT_RE.sub(' ', val('CONTAINER NO'))).strip(' :')
+            status = re.sub(r"\s*:?\s*\(\d+\s*X\s*\d+'?\)\s*", ' ', status, flags=re.I).strip(' :')
         rec = ent_annot.get(bl, {})
         combined = f'{marks} {desc}'.strip()
         ENT[bl] = {

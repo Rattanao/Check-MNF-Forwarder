@@ -1226,6 +1226,34 @@ def _label_value(lines, pat):
 # แต่ละบรรทัดใต้หัวตารางลงคอลัมน์ตาม "จุดกึ่งกลาง" ของบรรทัด เทียบกับเส้นแบ่งกึ่งกลางระหว่างหัวคอลัมน์ที่ติดกัน
 # (หัวคอลัมน์มักพิมพ์กึ่งกลางช่อง ส่วนข้อมูลชิดซ้าย — ใช้ x ซ้ายตรง ๆ จะตกผิดช่อง)
 FORM_PROFILES = [
+    # ── SAWASDEE VEGA 2615S ต้นทาง HO CHI MINH (SWVG VN, 2026-12-18) ──
+    # DP WORLD จดหมาย: 'CNEE :' (ค่าสูงกว่าป้าย ~8pt) ; ตาราง Marks and Nos / DESCRIPTION OF GOODS (บรรทัดแรก = จำนวน
+    # '1234 CASES') / Gross Weight / MEASUREMENT ; ใต้ตาราง 'HLHU…/seal/40HC' และ '"CY-CY"' ตัวใหญ่
+    {'name': 'DP WORLD', 'sig': r'DP\s*World\s+Logistics\s+Solutions',
+     'hdr': {'Marks and Nos': 'MARKS', 'DESCRIPTION OF GOODS': 'QTYDESC', 'Gross Weight': 'GW', 'MEASUREMENT': 'MEAS'},
+     'row_tol': 10, 'rx': {'CONS': r'^CNEE\s*:\s*(.+)$', 'STATUS': r'^"?\s*(CY\s*-\s*CY|CFS\s*-\s*CFS|CY\s*-\s*CFS)\s*"?$'},
+     'stop': r'^([A-Z]{3}[UJZ]\d{7}|"|Yours)'},
+    # MTB LOGISTICS 'AMENDMENT': ป้ายซ้าย (x 52) ค่าขวา (x 300) แถวเดียวกัน — STATUS / NO. MARK & NUMBERS / QUANTITY /
+    # DESCRIPTION (2 บรรทัด) / CONSIGNEE / GROSS WEIGHT / MEASUREMENT ; ไม่มีเลขตู้
+    {'name': 'MTB LOGISTICS', 'sig': r'MTB\s+LOGISTICS\s+CO', 'hdr': {}, 'min_hdr': 1,
+     'rx': {'CONS': r'^CONSIGNEE\s*:\s*(.+)$', 'PKG': r'^QUANTITY\s*:\s*(.+)$', 'GW': r'^GROSS\s*WEIGHT\s*:\s*([\d,]+\.?\d*)',
+            'MEAS': r'^MEASUREMENT\s*:\s*([\d,]+\.?\d*)', 'MARKS': r'^NO\.?\s*MARKS?\s*&\s*NUMBERS\s*:\s*(.+)$',
+            'STATUS': r'^STATUS\s*:\s*(\S.*)$'},
+     'rx_ml': {'DESC': r'^DESCRIPTION\s*:\s*(.+?)\n(?=CONSIGNEE\b)'}},
+    # MACPRO EXPRESS 'INWARD MANIFEST' (แนวนอน): ตาราง Shipper / Consignee ('S :' 'C : ชื่อ 3 บรรทัด' 'N:') / Packages
+    # ('10' + 'PALLETS' คนละบรรทัด) / Marks and Nos / Description / Kg / M3 ; แถว 'CONTAINER: …/0 PACKAGES/0.000 KGS' ไม่ใช่ค่าสินค้า
+    {'name': 'MACPRO INWARD MANIFEST', 'sig': r'^(?=[\s\S]*MACPRO\s+EXPRESS)(?=[\s\S]*INWARD\s+MANIFEST)',   # ลำดับบรรทัดในหน้าไม่แน่นอน
+     'hdr': {'Shipper / Consignee': 'CONS', 'Packages': 'PKG', 'Marks and Nos': 'MARKS', 'Description / Remarks': 'DESC',
+             'Kg': 'GW', 'M3': 'MEAS'},
+     'xcuts': [(140, 'BL'), (320, 'CONS'), (390, 'PKG'), (525, 'MARKS'), (700, 'DESC'), (780, 'GW'), (1e9, 'MEAS')],
+     'skip': r'^(OBL\s*:?|[SCN]\s*:|HASL\w+)$', 'stop': r'^(CONTAINER\s*:|TOTAL)'},
+    # SAMSUNG SDS 'Amendment of Manifest': 'CONSIGNEE  :  ชื่อ' ; ตาราง Marks & Nos / No. of PKGS / Description of Goods /
+    # Gross.W / Measurement ('1,234.000' 'KGS. 12.340' 'CBM.' แถวเดียวกัน) ; 'CONT:' + ตู้ ; 'STATUS : ลากตู้  D/O PAY …'
+    {'name': 'SAMSUNG SDS', 'sig': r'SAMSUNG\s+SDS\s+GLOBAL\s+SCL',
+     'hdr': {'Marks & Nos': 'MARKS', 'No. of PKGS': 'PKG', 'Description of Goods': 'DESC', 'Gross.W': 'GW', 'Measurement': 'MEAS'},
+     'rx': {'CONS': r'^CONSIGNEE\s*:\s*(.+)$', 'GW': r'([\d,]+\.\d+)\s*KGS', 'MEAS': r'([\d,]+\.\d+)\s*CBM',
+            'STATUS': r'^STATUS\s*:\s*(\S+)'},
+     'skip': r'^(CONT\s*:|[A-Z]{3}[UJZ]\d{7}.*|KGS\.?\s*[\d,.]+|CBM\.?)$', 'stop': r'^STATUS\b'},
     # ── DONGJIN CONFIDENT 0155S (DJCF, 2026-12-17) ──
     # EXIM LOGISTICS 'AMENDMENT': ป้ายซ้าย ค่าขวา — CONSIGNEE / COMMODITY (2 บรรทัด, บรรทัดที่ 2 ชิดซ้ายใต้ป้าย) / QUANTITY /
     # G.W. / VOLUME / SHIPPING MARK ; FreeText '(Temp -18.0 / Vent Close)' ; 'ลากตู้' + 'STATUS : CY / CY'
@@ -1824,7 +1852,9 @@ def _apply_cells(pf, rec, body):
             out.append(after)
         up = max((y for y in hr if y < cy - 1), default=None)
         dn = min((y for y in hr if y > cy + 1), default=None)
-        if up is not None and dn is not None and dn - up < 300:
+        # ช่องสูงเกิน 300pt ใช้ได้ถ้าไม่มีป้ายอื่นอยู่ในช่องเดียวกัน (Expeditors SHIPPING MARK 40 บรรทัด, SWVG 2026-12-18)
+        if up is not None and dn is not None and (dn - up < 300 or not any(
+                o is not lab and up < o['y'] + 4 < dn for _, o in labs)):
             out += [l['t'].strip() for l in vals if up < l['y'] + 4 < dn]
         else:
             g = next((g for g in groups if g[0]['y'] - 6 <= lab['y'] <= g[-1]['y'] + 6), None)
@@ -2556,7 +2586,10 @@ def parse_enter_bundle(path, bl_re, man_bls=()):
                 # ตัวอ่านเดิมอ่านจำนวน/น้ำหนักไม่ได้ (DSV 'WT & DIMS' — KUS 2026-11-30 ; H2O LOGISTICS หน้าแบบ AGN ที่ช่อง
                 # B/L ว่าง — CHBA 2026-12-01) → ใช้โปรไฟล์ของหน้านั้นแทน
                 for r in recs.values():
-                    if r.get('pkgs') is None and r.get('gw') is None and r.get('pages'):
+                    # DSV 'PKGS TYPE' (SWVG VN 2026-12-18): ตัวอ่านเดิมได้จำนวนจากรายละเอียดแต่ไม่ได้น้ำหนัก → ใช้โปรไฟล์ด้วย
+                    if r.get('cons') and kind == 'SHARED_DSV':      # ชื่อผู้รับติดป้ายฝั่งขวา 'HOUSE B/L NO. MB/L NUMBER : …'
+                        r['cons'] = re.split(r'\s+(?:HOUSE\s+B/L|DATE\s+OF\s+ISSUE|MB/L\s+NUMBER)\b', r['cons'])[0].strip()
+                    if r.get('gw') is None and r.get('pages'):
                         q = r['pages'][0]
                         if _profile_for(L[q - 1]):
                             apply_profile(r, L[q - 1], A[q - 1])
@@ -2694,7 +2727,10 @@ def parse_enter_bundle(path, bl_re, man_bls=()):
                     # หน้า 2 ของจดหมาย ('Page 2 of 2', ไม่มีเลข B/L) — STATUS/เลขตู้ในหน้านั้นเป็นของ B/L หน้าก่อน
                     mpg = re.search(r'Page\s+(\d+)\s+of\s+\d+', ' '.join(l['t'] for l in ls), re.I)
                     prev = next((r for r in list(LETTERS.values()) + list(ENT.values()) if p - 1 in r['pages']), None)
-                    if mpg and int(mpg.group(1)) > 1 and prev is not None:
+                    # หน้า 2 ที่ไม่มี 'Page 2 of 2' แต่เป็นฟอร์มเดียวกับหน้าก่อน (Expeditors: กล่อง STATUS อยู่หน้า 2 — SWVG 2026-12-18)
+                    _pp = _profile_for(ls)
+                    _same = prev is not None and _pp is not None and prev.get('profile') == _pp['name']
+                    if prev is not None and ((mpg and int(mpg.group(1)) > 1) or _same):
                         prev['pages'] = sorted(set(prev['pages'] + [p]))
                         st = clean_status([l['t'] for l in ls if is_status_line(l['t'])]
                                           + [q for a in an for q in a['lines'] if is_status_line(q)])
@@ -3740,6 +3776,9 @@ def apply_bundle_rules(MAN, ENT):
         _dt = ' '.join(str(e.get(k) or '') for k in ('desc', 'desc_boxed', 'desc_boxed_full'))
         if e.get('dg') and 'CLASS' not in e['dg'].upper() and re.search(r'\bCLASS\s*\d', _dt, re.I):
             e['dg'] = be.find_dg(_dt) or e['dg']
+        # ENTER พิมพ์ DG ไว้ในรายละเอียดเอง ('CLASS NO.:6.1  UN NO.:1234' ในกรอบแดง — job-06 หลังแก้ DG_RE 2026-12-18)
+        if not e.get('dg'):
+            e['dg'] = be.find_dg(e.get('desc_boxed') or '', e.get('desc') or '') or ''
         if re.search(r'\bREELS?\b', e.get('pkgtype') or '', re.I):
             e['pkgtype'] = 'REEL (ROLL)'
         # ผู้ใช้ 2026-11-27 (SWDN 1002637): FLEXIBAG ≠ FLEXITANK (เหมือน WOODEN CASE ≠ CASE) — เดิมแปลงเป็น TANK ทั้งคู่ (ผิด)
@@ -3756,6 +3795,13 @@ def apply_bundle_rules(MAN, ENT):
         if m and e.get('desc') and m.get('desc') and be.same_detail(e['desc'], m['desc']) is False:
             _tt = lambda s: _an(re.sub(_TEMP_TOK, ' ', str(s), flags=re.I))
             if _tt(e['desc']) and _tt(e['desc']) == _tt(m['desc']):
+                e['desc'] = m['desc']
+        # ประโยค transit ท้าย DESC ('“ INTRANSIT CARGO TO LAOS VIA …”' / 'IN TRANSIT SHIPMENT FROM … TO LAOS …') ตรวจในช่อง
+        # TRANSIT / CARGO MOVEMENT แล้ว — ตัดออกทั้ง 2 ฝั่ง ; ส่วนสินค้าที่เหลือเท่ากัน = ตรง (SWVG VN 2026-12-18 หน้า 34)
+        if m and e.get('desc') and m.get('desc') and be.same_detail(e['desc'], m['desc']) is False:
+            _tr = lambda s_: _an(re.sub(r'[“”"]', ' ', re.sub(_TR_TOK, ' ', re.sub(r'[“”"]', ' ', str(s_)), flags=re.I)))
+            if _tr(e['desc']) and _tr(e['desc']) == _tr(m['desc']) and _tr(e['desc']) != _an(e['desc']):
+                e['desc_transit_full'] = e['desc']
                 e['desc'] = m['desc']
         # กฎผู้ใช้ (2026-11-03): MANIFEST '<ข้อความ> *AS PER ATTACHED SHEET*' — ถ้าทุกตัวอักษรก่อนคำนั้นตรงกับ
         # ต้นข้อความ ENTER (ไม่นับช่องว่าง/เครื่องหมาย) ถือว่าตรง ส่วนที่เหลือของ ENTER อยู่ใน ATTACHED SHEET
@@ -3926,7 +3972,10 @@ def annotate_report(outpath, MAN, ENT, info):
         bl = mbl.group(0)
         note = ws.cell(r, c_note)
         prefix = ''
-        if bl in ENT and ENT[bl].get('pages'):
+        if bl in ENT and ENT[bl].get('xlsx'):
+            _xp = ENT[bl].get('xlsx_pages')
+            prefix = f"[ENTER ไฟล์ Excel {ENT[bl]['xlsx']}" + (f" (หน้าสแกน {', '.join(map(str, _xp))} ใน PDF)" if _xp else '') + "] "
+        elif bl in ENT and ENT[bl].get('pages'):
             pg = ENT[bl]['pages']
             prefix = f"[ENTER หน้า {', '.join(map(str, pg))}] "
             if ENT[bl].get('ocr'):
@@ -4064,6 +4113,66 @@ def _find_one(patterns, folder):
     return None
 
 
+# ENTER แบบ Excel: ใบ "= AS PER ATTACHED SHEET =" ของ Quality (SWVG 2026-12-18, "AMENDMENT # <MB/L>.xlsx") — แต่ละ B/L
+# เป็นก้อน: แถวจำนวน (B = จำนวน, C = หน่วย, D = น้ำหนัก, E = KGS) / แถว CBM / MARKS (คอลัมน์ A) + DESC (คอลัมน์ B–C)
+# แล้วปิดก้อนด้วย CONSIGNEE : / CONT.NO.: / B/L NO.: — ค่าจาก Excel ตรงตัว ใช้แทนค่าที่ OCR จากหน้าสแกนของชุดเดียวกัน
+_XL_LBL = re.compile(r'^\s*(CONSIGNEE|CONT(?:AINER)?\.?\s*NO|B\s*/\s*L\s*NO)\.?\s*:?', re.I)
+
+
+def is_xlsx_attached(path):
+    if not path.lower().endswith('.xlsx'):
+        return False
+    try:
+        ws = openpyxl.load_workbook(path, data_only=True, read_only=True).worksheets[0]
+        txt = ' '.join(str(c) for r in ws.iter_rows(max_row=80, values_only=True) for c in r if c is not None).upper()
+    except Exception:
+        return False
+    return bool(re.search(r'B\s*/\s*L\s*NO\.?\s*:', txt) and 'CONSIGNEE' in txt and 'BILL OF LANDING NO' not in txt)
+
+
+def parse_xlsx_attached(path):
+    ws = openpyxl.load_workbook(path, data_only=True).worksheets[0]
+    recs, blk, lab = {}, [], {}
+    cell = lambda v: '' if v is None else (f'{v:g}' if isinstance(v, float) else str(v)).strip()
+    for row in ws.iter_rows(values_only=True):
+        row = [cell(v) for v in (list(row) + [None] * 5)[:5]]
+        if not any(row):
+            continue
+        a0 = row[0]
+        mlab = _XL_LBL.match(a0)
+        if mlab:
+            k = mlab.group(1).upper()[:4]
+            lab[k] = ' '.join(x for x in row[1:] if x).strip()
+            if k == 'B/L' or k.startswith('B'):
+                bl = re.sub(r'\s+', '', lab[k]).upper()
+                rec = {'bl': bl, 'cons': lab.get('CONS', ''), 'cont': ';'.join(dict.fromkeys(
+                       re.findall(r'[A-Z]{3}[UJZ]\d{7}', lab.get('CONT', '').upper()))),
+                       'pkgs': None, 'pkgtype': '', 'gw': None, 'meas': None, 'status_raw': '', 'transit_raw': '',
+                       'dg': '', 'reefer': '', 'low_confidence': False, 'pages': [], 'xlsx': os.path.basename(path)}
+                marks, desc = [], []
+                for r in blk:
+                    if re.search(r'AS\s*PER\s*ATTACHED|MARKS\s*&\s*NOS', ' '.join(r), re.I):
+                        continue
+                    if rec['gw'] is None and re.fullmatch(r'KGS?|KGM', r[4], re.I) and be.num(r[3]) is not None:
+                        rec['gw'] = be.num(r[3])
+                        if re.fullmatch(r'[\d,]+', r[1]):
+                            rec['pkgs'], rec['pkgtype'] = int(r[1].replace(',', '')), r[2]
+                        continue
+                    if rec['meas'] is None and re.fullmatch(r'CBM|M3|MTQ', r[4], re.I) and be.num(r[3]) is not None:
+                        rec['meas'] = be.num(r[3])
+                        continue
+                    if r[0]:
+                        marks.append(r[0])
+                    desc += [x for x in r[1:3] if x]
+                rec['marks'], rec['desc'] = ' '.join(marks), ' '.join(desc)
+                rec['dg'] = be.find_dg(rec['desc'])
+                recs[bl] = rec
+                blk, lab = [], {}
+            continue
+        blk.append(row)
+    return recs
+
+
 def main(argv=None):
     for s in (sys.stdout, sys.stderr):
         try:
@@ -4104,6 +4213,9 @@ def main(argv=None):
     indir = next((d for d in dirs if glob.glob(os.path.join(d, '*.pdf')) or glob.glob(os.path.join(d, '*.xls*'))), dirs[0])
     mfs = [p for p in (a.manifest or '').split('|') if p] or \
         sorted(glob.glob(os.path.join(indir, '*.xls')) + glob.glob(os.path.join(indir, '*.xlsx')))
+    # (เว็บส่งทุกไฟล์ .xls/.xlsx มาเป็น --manifest — แยก ENTER Excel ออกจากรายการนั้นด้วย)
+    xl_ents = [p for p in dict.fromkeys(mfs + sorted(glob.glob(os.path.join(indir, '*.xlsx')))) if is_xlsx_attached(p)]
+    mfs = [p for p in mfs if p not in xl_ents]
     pdfs = sorted(glob.glob(os.path.join(indir, '*.pdf')))
     if not mfs:                                  # MF แบบ PDF (ชื่อขึ้นต้น MF / MANIFEST)
         mfs = [p for p in pdfs if re.match(r'(MF|MANIFEST)', os.path.basename(p), re.I)]
@@ -4144,6 +4256,16 @@ def main(argv=None):
         print('⚠️  MF ฉบับนี้ไม่มีบรรทัด 1) SHED NO. / 2) ประเทศปลายทาง / 3) CARGO MOVEMENT — 3 ช่องนี้เป็นสีส้ม '
               '"ไม่มีใน MF ฉบับนี้" ต้องตรวจในระบบ (ใช้ MF ฉบับที่มีคอลัมน์นี้จะตรวจได้ครบ)')
     ENT, info = parse_enter_bundle(enter, bl_re, MAN)       # dict: ใช้เป็นรายการ B/L และใช้จับคู่จดหมายที่ไม่มีเลข B/L
+    for xp in xl_ents:
+        XR = parse_xlsx_attached(xp)
+        for bl, r in XR.items():
+            old = ENT.get(bl) or {}
+            for k in ('status_raw', 'transit_raw', 'dg', 'reefer'):
+                r[k] = r[k] or old.get(k, '')
+            r['xlsx_pages'] = old.get('pages') or []
+            ENT[bl] = r
+        info['ocr'] = [(p_, b_) for p_, b_ in (info.get('ocr') or []) if b_ not in XR]
+        print(f'ENTER Excel: {os.path.basename(xp)} — {len(XR)} B/L (ใช้แทนค่าที่ OCR จากหน้าสแกน): {", ".join(XR)}')
     # ผู้ใช้ 2026-12-17 (SAWASDEE VEGA 2615S): "HO CHI MINH ไม่ต้องตรวจ" — ENTER รวมทั้งลำ แต่ MF มีแค่ต้นทาง BUSAN
     skip = tuple(x.strip().upper() for x in a.skip_bl.split(',') if x.strip())
     # ผู้ใช้ 2026-12-17 (SWVG): "HASLK00000000000 ไม่ต้องตรวจ" — ชุดนั้น (ใบหลัก + A–I) ตรวจเองด้วยเว็บ edi-Quality
