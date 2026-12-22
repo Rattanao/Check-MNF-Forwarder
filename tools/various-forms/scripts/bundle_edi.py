@@ -516,7 +516,7 @@ def page_kind(pg, lines):
         return 'BLFORM'
     up = [l['t'].upper() for l in lines]
     _pf = _profile_for(lines)
-    if _pf and _pf.get('cells'):
+    if _pf and (_pf.get('cells') or _pf.get('letter')):
         return 'LETTER'     # ตารางป้าย|ค่า ที่มีโปรไฟล์ (Intention Freight — ป้าย CONSIGNEE/QUANTITY/… ทีละแถว ไม่ใช่หัวตาราง)
     if any(u in ('CONSIGNEE',) for u in up) and any(u.startswith('QUANTITY') for u in up) \
             and any(u.startswith('DESCRIPTION') for u in up) \
@@ -912,7 +912,8 @@ def parse_blform(lines, annots, page, gap_cut=False, boxes=None, words=None):
             typed.append(l['t'])
         # VN 2026-11-30: 'CY/CY' ที่ฟอร์มพิมพ์ไว้ช่อง Collect — ลูกค้าตีกรอบ/ป้ายสี = ลูกค้าแจ้ง STATUS นี้
         elif re.fullmatch(r'(?:CY|CFS|FCL|LCL)\s*/\s*(?:CY|CFS|FCL|LCL)', l['t'].strip(), re.I) \
-                and (box_of(l) is not None or _ovl0(l)) and l['t'].strip() not in typed:
+                and (box_of(l) is not None or _ovl0(l) or (not gap_cut and y_sl + 10 < l['y'] < y_t - 25)) \
+                and l['t'].strip() not in typed:      # หรือพิมพ์ไว้กลางช่องสินค้า ไม่ใช่ CY/CY ของฟอร์มที่แถว Total (PGPO หน้า 22)
             typed.append(l['t'].strip())
     labelled = _apply_labelled_annots(rec, annots, lc, ln)
     for a in annots:
@@ -1226,6 +1227,17 @@ def _label_value(lines, pat):
 # แต่ละบรรทัดใต้หัวตารางลงคอลัมน์ตาม "จุดกึ่งกลาง" ของบรรทัด เทียบกับเส้นแบ่งกึ่งกลางระหว่างหัวคอลัมน์ที่ติดกัน
 # (หัวคอลัมน์มักพิมพ์กึ่งกลางช่อง ส่วนข้อมูลชิดซ้าย — ใช้ x ซ้ายตรง ๆ จะตกผิดช่อง)
 FORM_PROFILES = [
+    # ── PEGASUS PROTO 2615S (PGPO, 2026-12-22) ──
+    # NAMYONG WORLDWIDE EXPRESS: กล่อง CONSIGNEE (ชื่ออยู่ใต้ป้าย) | BILL OF LADING NO. / CONTAINER STATUS 'CY---CY' / ช่อง DG
+    # 'Class' 'UN' (ค่าอยู่แถวล่าง) ; ตาราง MARKS & NUMBERS / QUANTITY (จำนวน | ชนิด) / DESCRIPTION OF GOODS / GROSS WEIGHT /
+    # MEASURMENT (ตัวเลขไม่มีหน่วย) — เลข B/L ไม่อยู่ในตาราง จึงอ่านเป็นจดหมาย ('letter')
+    {'name': 'NAMYONG WORLDWIDE EXPRESS', 'sig': r'(?=[\s\S]*NAMYONG\s+LOGISTICS)(?=[\s\S]*MEASURMENT)', 'letter': True,
+     'hdr': {'MARKS & NUMBERS': 'MARKS', 'QUANTITY': 'PKG', 'DESCRIPTION OF GOODS': 'DESC', 'GROSS WEIGHT': 'GW',
+             'MEASURMENT': 'MEAS'},
+     'rx': {'STATUS': r'CONTAINER\s+STATUS\s+(\S.*)$'},
+     'rx_ml': {'CONS': r'^CONSIGNEE\b[^\n]*\n(?:HASL\w+\n)?([^\n]+)',
+               'DG': r'\bClass\s+UN\b[^\n]*\n(?:[^\n]*DG\)[^\n]*\n)?(\d[\d.]*\s+\d{4})\b'},
+     'stop': r'^(AS THE SHIPMENT|MEANS THAT|WE HEREBY)'},
     # ── SAWASDEE VEGA 2615S ต้นทาง HO CHI MINH (SWVG VN, 2026-12-18) ──
     # DP WORLD จดหมาย: 'CNEE :' (ค่าสูงกว่าป้าย ~8pt) ; ตาราง Marks and Nos / DESCRIPTION OF GOODS (บรรทัดแรก = จำนวน
     # '1234 CASES') / Gross Weight / MEASUREMENT ; ใต้ตาราง 'HLHU…/seal/40HC' และ '"CY-CY"' ตัวใหญ่
@@ -1677,7 +1689,10 @@ def _apply_rx(pf, rec, body):
         m = re.search(pat, '\n'.join(rows), re.I | re.M | re.S)
         if m:
             v = re.sub(r'\s+', ' ', m.group(1)).strip()
-            rec['desc' if k == 'DESC' else 'marks'] = v
+            if k == 'DG':                       # ช่อง 'Class' | 'UN' ของฟอร์ม → 'CLASS 9 UN 3082'
+                rec['dg'] = be.find_dg('CLASS {} UN {}'.format(*v.split()))
+                continue
+            rec[{'DESC': 'desc', 'CONS': 'cons'}.get(k, 'marks')] = v
     for k, pat in pf.get('rx', {}).items():
         v = next((m.group(1).strip() for r in rows for m in [re.search(pat, r, re.I)] if m), None)
         if not v:
@@ -2215,18 +2230,29 @@ def parse_label_attached(lines, annots, page):
        MARKS NO. | PACKAGES ('122' + 'PACKAGES') | DESCRIPTION OF GOODS แล้วตามด้วย 'CONSIGNEE [n] : …', 'CTRN NO : ตู้/ขนาด'
        + 'G.W.: … KGS.', 'B/L NO : HASL…' + 'MEAS: … CBMS.' ; STATUS เป็น FreeText 'STATUS: CY' ใต้แถวสินค้า
        — ช่วงของ B/L = ระหว่างบรรทัด B/L NO ก่อนหน้าถึงบรรทัด B/L NO ของตัวเอง"""
-    if not any(re.fullmatch(r'ATTACHED\s+SHEETS?', l['t'].strip(), re.I) for l in lines):
+    # หัวเอกสาร/หัวตารางวาดเป็นเส้น ไม่มีข้อความ (CPS Shipping — PGPO 2026-12-22 หน้า 4) → ใช้ป้าย 'CONSIGNEE [n]' + 'CTRN NO' แทน
+    lab_only = any(re.match(r'^CONSIGNEE\s*\[\d+\]', l['t'].strip(), re.I) for l in lines) \
+        and any(re.match(r'^CTRN\s*NO', l['t'].strip(), re.I) for l in lines)
+    if not lab_only and not any(re.fullmatch(r'ATTACHED\s+SHEETS?', l['t'].strip(), re.I) for l in lines):
         return {}
     hdr = next((l for l in lines if re.fullmatch(r'MARKS?\s*(?:NO\.?|&\s*NOS?\.?)', l['t'].strip(), re.I)), None)
     labs = sorted((l for l in lines if re.fullmatch(r'B\s*/\s*L\s*NO\.?', l['t'].strip(), re.I)), key=lambda l: l['y'])
-    if not hdr or not labs:
+    if not labs:
         return {}
     row = lambda y, x0: [o for o in lines if abs(o['y'] - y) < 3 and o['x'] > x0 and o['t'].strip() != ':']
     if not all(any(BL_TXT_RE.fullmatch(nospace(o['t'])) for o in row(lb['y'], lb['x'])) for lb in labs) \
             or not any(re.match(r'^CTRN\s*NO|^CONSIGNEE\s*\[', l['t'].strip(), re.I) for l in lines):
         return {}
-    xs = {k: next((o['x'] for o in lines if abs(o['y'] - hdr['y']) < 3 and re.match(rx, o['t'].strip(), re.I)), None)
-          for k, rx in (('PKG', r'^PACKAGES?'), ('DESC', r'^DESCRIPTION'))}
+    if hdr:
+        xs = {k: next((o['x'] for o in lines if abs(o['y'] - hdr['y']) < 3 and re.match(rx, o['t'].strip(), re.I)), None)
+              for k, rx in (('PKG', r'^PACKAGES?'), ('DESC', r'^DESCRIPTION'))}
+    else:                               # แนวคอลัมน์จากแถวสินค้าแรก: '123 CARTONS' และข้อความทางขวาของแถวนั้น
+        pl = next((l for l in sorted(lines, key=lambda l: l['y']) if l['y'] < labs[0]['y']
+                   and PKG_WORD_RE.match(split_pkg(l['t'].strip())[1] or '') and split_pkg(l['t'].strip())[0]), None)
+        if not pl:
+            return {}
+        xs = {'PKG': pl['x'], 'DESC': min((o['x'] for o in row(pl['y'], pl['x1'])), default=None)}
+        hdr = {'y': pl['y'] - 12}
     if None in xs.values():
         return {}
     out, prev = {}, hdr['y'] + 5
@@ -2260,6 +2286,7 @@ def parse_label_attached(lines, annots, page):
             rec['status_raw'] = clean_status(st)
         rec['combined_text'] = False
         rec['attached_sheet'] = True
+        rec['_yr'] = (blk[0]['y'] if blk else 0, lb['y'])
         out[bl] = finish(rec)
     return out
 
@@ -2717,6 +2744,14 @@ def parse_enter_bundle(path, bl_re, man_bls=()):
             kn_last = parse_kn_page(ls, an, p, kn_last, put)
         elif kind == 'LETTER':
             recs = parse_label_attached(ls, an, p)      # ใบแนบหลาย B/L แบบป้าย (Uni-Global — HAHM VN 2026-12-11)
+            for r in recs.values():
+                _yr = r.pop('_yr', None)
+                # STATUS ที่วาดเป็นเส้น ไม่มีข้อความ ('TERM CY/CY' สีแดง — PGPO หน้า 4) → OCR เฉพาะช่วงของ B/L นั้น
+                if _yr and not r.get('status_raw'):
+                    _s = next((m.group(0) for l in ocr_page(doc[p - 1]) if _yr[0] <= l['y'] <= _yr[1]
+                               for m in [re.search(r'\b(?:CY|CFS)\s*/\s*(?:CY|CFS)\b', l['t'], re.I)] if m), None)
+                    if _s:
+                        r['status_raw'] = clean_status([_s.upper()])
             for blk in _letter_blocks(ls) if not recs else ():   # จดหมายเดียวหลาย B/L (ENTER B/L … / ____ / ENTER B/L …A)
                 recs.update(parse_letter(blk, an, p))
             if not recs:
@@ -2970,6 +3005,14 @@ def parse_enter_bundle(path, bl_re, man_bls=()):
                         if k != 'pages' and v not in (None, '') and rb.get(k) in (None, ''):
                             rb[k] = v
                     r = rb
+            # อ่านได้แต่ป้าย 'ENTER B/L STATUS :' ส่วนค่าเป็นภาษาไทยที่ OCR อ่านไม่ได้ → แจ้งให้ตรวจด้วยตา ไม่ใช่ค่า STATUS
+            if re.fullmatch(r'\W*(?:ENTER\s*)?(?:B\s*/?\s*L\s*)?STATUS\W*', r.get('status_raw') or '', re.I):
+                r['status_raw'] = ''
+                r['stamp_status'] = p
+            # '03 PIECE' = เลขตัวหน้าหาย (ปากกาชิดเลข) — ไม่ใช่จำนวนจริง
+            _cut = next((m.group(1) for l in ol for m in [re.match(r'^0(\d{1,4})\s+[A-Z]{3,}', l['t'])] if m), None)
+            if _cut and r.get('pkgs') == int(_cut):
+                r['pkgs_cut'] = _cut
             info['ocr'].append((p, bl))
             scans[:] = [s for s in scans if s['page'] != p]     # OCR อ่านได้แล้ว — ไม่ใช่ "หน้าที่อ่านไม่ได้"
             if bl not in OCR:
@@ -2988,6 +3031,11 @@ def parse_enter_bundle(path, bl_re, man_bls=()):
             rd = r.pop('rider_desc', '')
             if rd and (not r.get('desc') or re.search(r'AS\s*PER\s*ATTACHED', r['desc'], re.I)):
                 r['desc'] = rd
+            _cut = r.pop('pkgs_cut', None)
+            if _cut:                    # ใช้ยอด 'TOTAL: 123 PIECES' ของใบแนบ ถ้าลงท้ายด้วยเลขที่อ่านได้ ; ไม่มี = เว้นว่าง
+                _mt = re.search(r'\bTOTAL\s*:?\s*([\d,]+)\s+[A-Z]{3,}', r.get('desc') or '', re.I)
+                _tv = int(_mt.group(1).replace(',', '')) if _mt else None
+                r['pkgs'] = _tv if _tv and str(_tv).endswith(_cut) else None
             rm = r.pop('rider_marks', '')     # หน้า ATTACHED RIDER ที่เป็นภาพสแกนด้วย
             if rm and re.search(r'AS\s*PER\s*ATTACHED\s*RIDER', r['marks'] or '', re.I):
                 r['marks'] = re.sub(r'AS\s*PER\s*ATTACHED\s*RIDER', rm, r['marks'], flags=re.I).strip()
@@ -3539,6 +3587,10 @@ def _ocr_blform_lines(ol, bl):
             out.append(dict(l, x1=xs - 2, t=mk.group(1)))
             out.append(dict(l, x=xs, t=mk.group(2) + ' CBM'))
             continue
+        t = re.sub(r'^[sS](?=[\dØøeoO]{0,2}\.[\dØøeoO]+\s*CBM)', '5', t)      # 'sø.øeøø CBM' = 50.0000 (PGPO หน้า 18)
+        if re.fullmatch(r'[\d,]+\.\d{4}', t) and any(re.search(r'\d\s*KGS\W*$', _ocr_num(o['t'])) and abs(o['y'] - l['y']) < 4
+                                                    and 0 < l['x'] - o['x1'] < 40 for o in merged):
+            t += ' CBM'                 # คำ CBM หายไป แต่อยู่แถวเดียวกันทางขวาของ G.W. (PGPO หน้า 1)
         l = dict(l, t=t)
         # แยกชิ้นที่ OCR ต่อกันข้ามคอลัมน์: 'PACKAGESi SHIPPER'S LOAD', '40RHX1 SAID TO CONTAIN'
         for key in ("SHIPPER'S LOAD", 'SAID TO CONTAIN'):
@@ -3690,7 +3742,7 @@ _TR_TOK = r"\b(?:CARGO\s+)?(?:IN\s*-?\s*TRANSIT|TRANS-?S?HIPMENT|CARGO\s+TRANSIT
 # คำสั่งอุณหภูมิตู้เย็นใน DESC — ตรวจในช่อง REEFER TEMP แล้ว
 # 'TEMPERATURE OF -18 DEGREES OF CELSIUS.' (SWBT p.22 2026-12-02)
 _TEMP_TOK = (r"(?:(?:CONTAINER\s+)?TO\s+BE\s+SET\s+AT|TEMP(?:ERATURE)?\.?\s*(?:[:=]|OF)?|SET\s+AT)\s*(?:MINUS|-|\+)?\s*\d+(?:\.\d+)?"
-             r"\s*(?:DEG(?:REES?)?\.?|°|')?\s*(?:(?:OF\s+)?C(?:ELSIUS)?\.?)?(?![A-Z])")
+             r"(?:\s*['°]\s*C(?=\s+DEG))?\s*(?:DEG(?:REES?)?\.?|°|')?\s*(?:(?:OF\s+)?C(?:ELSIUS)?\.?)?(?![A-Z])")
 
 
 # ค่าอุณหภูมิจริง ('-18°C' '+5 C' 'MINUS 18 DEG C') — ไม่ใช่ 'HIGH TEMP. TYPE)(W85)' ในชื่อสินค้า
