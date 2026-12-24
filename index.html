@@ -30,12 +30,13 @@ button { font: inherit; color: inherit; }
 /* แถบบน */
 /* แท็บสลับ SVMS / WWW-HAL / Forwarder (เฉพาะเครื่องที่เปิดมาจาก SVMS) */
 .apptabs { display: none; }
-body.has-tabs { --tabs-h: 40px; }
-body.has-tabs .apptabs { height: var(--tabs-h); display: flex; align-items: flex-end; gap: 4px; padding: 0 16px; background: var(--blue-dark); }
-.apptabs a { padding: 7px 24px 8px; border-radius: 9px 9px 0 0; color: #dfe7f7; font: 700 14px/19px "Segoe UI", system-ui, sans-serif; text-decoration: none; }
-.apptabs a:hover { background: rgba(255,255,255,.16); }
-.apptabs a.on { background: #fff; color: var(--blue-dark); }
-.apptabs a:focus-visible { outline: 2px solid #fff; outline-offset: -3px; }
+body.has-tabs { --tabs-h: 54px; }
+body.has-tabs .apptabs{height:var(--tabs-h);display:flex;position:relative;z-index:2;align-items:center;gap:14px;padding:0 18px 4px;background:linear-gradient(#22439c,#142a63);box-shadow:0 3px 10px #0006}
+.apptabs a{padding:6px 24px 7px;border:1.5px solid #a9bff2;border-radius:11px;color:#fff;background:linear-gradient(#4a72d6,#2a4fae 55%,#1f3f94);font:700 14px/19px "Segoe UI",system-ui,sans-serif;text-decoration:none;box-shadow:0 4px 0 #0a183f,0 9px 14px #000000a0,inset 0 1px 0 #ffffff80;transition:transform .12s,box-shadow .12s}
+.apptabs a:hover{transform:translateY(-2px);box-shadow:0 6px 0 #0a183f,0 13px 18px #000000a0,inset 0 1px 0 #ffffff80}
+.apptabs a:active{transform:translateY(3px);box-shadow:0 1px 0 #0a183f,0 3px 6px #000000a0,inset 0 1px 0 #ffffff80}
+.apptabs a.on{color:#17306f;border-color:#fff;background:linear-gradient(#fff,#eef3ff 55%,#cfdcf8);box-shadow:0 4px 0 #8ea4d6,0 9px 14px #000000a0,inset 0 1px 0 #fff}
+.apptabs a:focus-visible{outline:2px solid #ffd54a;outline-offset:2px}
 .topbar { height: var(--top-h); background: #fff; color: #fff; display: flex; align-items: center; gap: 14px; padding: 0 0 0 18px; border-bottom: 1px solid var(--line); }
 .burger { background: none; border: 0; padding: 8px; cursor: pointer; border-radius: 6px; display: grid; place-items: center; }
 .burger:hover { background: #eef1f8; }
