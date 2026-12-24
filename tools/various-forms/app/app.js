@@ -9,6 +9,7 @@
   let py = null;          // Pyodide
   let reportBytes = null;
   let table = null;       // {head, rows:[[{v,s,bad}]], vessel}
+  let noteOpen = new Set();   // แถวที่เปิดช่องหมายเหตุอยู่ (ค่าเริ่มต้น = พับทุกแถว)
 
   // ---------- ไฟล์ ----------
   const kindOf = (f) => {
@@ -153,6 +154,8 @@ def _table(path):
     $('run').disabled = true; $('msg').textContent = ''; $('result').classList.add('hidden');
     reportBytes = null; table = null;
     const mfs = files.filter((f) => f.kind === 'MANIFEST'), ens = files.filter((f) => f.kind === 'ENTER');
+    // ในโปรแกรมไฟล์ชื่อ MF1.xls, MF2.xlsx … → แสดงชื่อไฟล์จริงของผู้ใช้
+    const realName = (t) => t.replace(/(?:\/work\/input\/)?\bMF(\d+)\.(?:xlsx?|pdf)\b/g, (m, n) => (mfs[n - 1] ? mfs[n - 1].name : m));
     try {
       await boot();
       await loadScripts();                     // เว็บอัปเดตระหว่างที่แท็บเปิดอยู่ → ใช้โปรแกรมรุ่นใหม่
@@ -207,7 +210,9 @@ _m.save('/work/input/ENTER.pdf')
         clearDir('/work/output');
         out = run(py.toPy(argv));
       }
+      out = realName(out);
       $('log').textContent = out.trim();
+      $('msg').textContent = (out.match(/^ไม่ใช้ไฟล์ .*$/gm) || []).join('\n');
       if (!py.FS.analyzePath('/work/output/EDI.xlsx').exists) throw new Error(out.trim().split('\n').pop() || 'ไม่ได้รายงาน');
       reportBytes = py.FS.readFile('/work/output/EDI.xlsx');
       table = JSON.parse(py.globals.get('_table')('/work/output/EDI.xlsx'));
@@ -216,7 +221,9 @@ _m.save('/work/input/ENTER.pdf')
     } catch (e) {
       console.error(e);
       setStatus('ตรวจไม่สำเร็จ', 0);
-      $('msg').textContent = 'เกิดข้อผิดพลาด: ' + (e.message || e);
+      const t = realName(String(e.message || e)).trim();
+      // ข้อความที่โปรแกรมแจ้งเอง ('!! …') แสดงตรง ๆ
+      $('msg').textContent = /^!! /.test(t) ? '⚠ ' + t.slice(3) : 'เกิดข้อผิดพลาด: ' + t;
     } finally {
       renderFiles();
     }
@@ -238,24 +245,39 @@ _m.save('/work/input/ENTER.pdf')
       `<div class="k">ENTER</div><div>${esc(files.filter((f) => f.kind === 'ENTER').map((f) => f.name).join(' + '))}</div>` +
       (ocr ? `<div class="k">OCR</div><div>หน้า ${esc(ocr.split(',').map((s) => s.split('=')[0].trim()).join(', '))}</div>` : '') +
       (unread ? `<div class="k">อ่านไม่ได้</div><div>หน้า ${esc(unread)}</div>` : '');
-    const crit = rows.filter((c) => /ไม่มีใน MANIFEST/.test(c[0].v)).length;
+    const crit = rows.filter((c) => /ไม่มี M\/F/.test(c[0].v)).length;
     $('chips').innerHTML =
       `<span class="chip all">ทั้งหมด ${rows.length} B/L</span><span class="chip bad">⚠ ต้องตรวจ ${issues}</span>` +
       `<span class="chip ok">✔ ผ่าน ${rows.length - issues}</span>` +
-      (crit ? `<span class="chip bad">⚠⚠ ไม่มีใน MANIFEST ${crit}</span>` : '') +
+      (crit ? `<span class="chip bad">⚠⚠ ไม่มี M/F ${crit}</span>` : '') +
       (skipped ? `<span class="chip warn">B/L ใน MF ที่ไม่มีใน ENTER ${skipped} (ไม่ลงผล)</span>` : '') +
       (total && total[0].s === 'grn' ? '<span class="chip ok">ยอดรวมตรงกัน</span>' : '<span class="chip bad">⚠ ยอดรวมไม่ตรง</span>');
-    const NUM = /^(TOTAL PKG|G\.W\.|MEAS\.)/, WIDE = /MARKS|DESC|หมายเหตุ|สรุปผล|CNEE|CNTRS/;
-    $('thead').innerHTML = '<tr>' + table.head.map((h, i) => `<th class="${i < 2 ? 's' + i : ''}">${esc(h)}</th>`).join('') + '</tr>';
+    const NUM = /^(TOTAL PKG|G\.W\.|MEAS\.)/, WIDE = /MARKS|DESC|สรุปผล|CNEE|CNTRS/;
+    table.noteCol = table.head.findIndex((h) => /หมายเหตุ/.test(h));
+    noteOpen = new Set();
+    $('thead').innerHTML = '<tr>' + table.head.map((h, i) => `<th class="${i < 2 ? 's' + i : ''}">${esc(h)}${i === table.noteCol ? ' <button type="button" id="noteAll" class="nbtn"></button>' : ''}</th>`).join('') + '</tr>';
+    $('noteAll') && ($('noteAll').onclick = () => {
+      const all = table.rows.filter((c) => !isTotal(c));
+      noteOpen = noteOpen.size ? new Set() : new Set(all);
+      drawRows();
+    });
     table._cls = table.head.map((h, j) => [NUM.test(h) ? 'r' : '', WIDE.test(h) ? 'wide' : '', j < 2 ? 's' + j : ''].join(' '));
     drawRows();
     $('result').classList.remove('hidden');
     $('result').scrollIntoView({ behavior: 'smooth', block: 'start' });
   }
 
+  // ช่องหมายเหตุ: พับไว้ก่อน กดเพื่อเปิด / พับ (แถวยอดรวมแสดงตลอด)
+  function noteCell(cells, c) {
+    const i = table.rows.indexOf(cells);
+    return `<details class="nt" data-i="${i}"${noteOpen.has(cells) ? ' open' : ''}><summary></summary><div>${esc(c.v)}</div></details>`;
+  }
+  function noteBtn() {
+    if ($('noteAll')) $('noteAll').textContent = noteOpen.size ? 'พับทั้งหมด' : 'เปิดทั้งหมด';
+  }
   function tr(cells, cls) {
     return `<tr class="${cls || ''}">` + cells.map((c, j) =>
-      `<td class="${[c.s, c.bad ? 'bad' : '', c.note ? 'note' : '', table._cls[j]].join(' ').trim()}">${esc(c.v)}</td>`).join('') + '</tr>';
+      `<td class="${[c.s, c.bad ? 'bad' : '', c.note ? 'note' : '', table._cls[j]].join(' ').trim()}">${j === table.noteCol && !cls && c.v ? noteCell(cells, c) : esc(c.v)}</td>`).join('') + '</tr>';
   }
   function drawRows() {
     const q = $('search').value.trim().toLowerCase(), only = $('onlyBad').checked;
@@ -263,6 +285,7 @@ _m.save('/work/input/ENTER.pdf')
     const total = table.rows.find(isTotal);
     const shown = rows.filter((c) => (!only || c[0].s !== 'grn') && (!q || c.map((x) => x.v).join(' ').toLowerCase().includes(q)));
     $('tbody').innerHTML = shown.map((c) => tr(c)).join('') + (total ? tr(total, 'total') : '');
+    noteBtn();
   }
 
   function download() {
@@ -288,6 +311,12 @@ _m.save('/work/input/ENTER.pdf')
   $('search').oninput = () => table && drawRows();
   $('onlyBad').onchange = () => table && drawRows();
   $('download').onclick = download;
+  $('tbody').addEventListener('toggle', (e) => {
+    if (!table || !e.target.matches('details.nt')) return;
+    const row = table.rows[+e.target.dataset.i];
+    if (e.target.open) noteOpen.add(row); else noteOpen.delete(row);
+    noteBtn();
+  }, true);
 
   // ใช้ทดสอบอัตโนมัติ: window.CheckVarious.run(mfFile, enterFile)
   window.CheckVarious = {

@@ -17,6 +17,7 @@ manifest-enter-edi-check อ่านได้อยู่แล้วจะส�
 import argparse
 import glob
 import importlib.util
+import io
 import os
 import re
 import sys
@@ -47,12 +48,13 @@ be = _load_shared()
 
 # เลขตู้ ISO 6346: ตัวที่ 4 เป็น U/J/Z เสมอ — กันเลข SHIPMENT ID ('SSGN0000001') และส่วนท้ายของเลข B/L
 CONT2_RE = re.compile(r'(?<![A-Z])[A-Z]{3}[UJZ]\d{7}')
-BL_TXT_RE = re.compile(r'HASL[A-Z]\d{8,}[A-Z]?')
-BL_IN_TXT_RE = re.compile(r'HASL[A-Z]\d{8,11}[A-Z]?(?![A-Za-z0-9])')   # ในข้อความที่มีช่องว่าง
+BL_TXT_RE = re.compile(r'HASL[A-Z](?:\d[A-Z])?\d{8,}[A-Z]?')     # + 'HASLJ0J000000000' (รหัสท่าเรือญี่ปุ่น มีตัวอักษรคั่น)
+BL_IN_TXT_RE = re.compile(r'HASL[A-Z](?:\d[A-Z])?\d{8,11}[A-Z]?(?![A-Za-z0-9])')   # ในข้อความที่มีช่องว่าง
 # 'Confirmed CY.' FreeText สีแดงบน ARRIVAL NOTICE = STATUS CY (SWBT p.19 2026-12-02)
-STATUS_KW = re.compile(r'STATUS|ลากตู้|ตู้ลาก|ลากตต|เปิดตู้|ขนส่ง|\bCFS\b|\bCONFIRMED\s+(?:CY|CFS)\b', re.I)
+STATUS_KW = re.compile(r'STATUS|ลากตู้|ตู้ลาก|ลากตต|เปิดตู้|ขนส่ง|\bCFS\b|\bCONFIRMED\s+(?:CY|CFS)\b'
+                       r'|^\W*ENTER\s*[:=]\s*(?:CY|CFS|FCL|LCL)\b', re.I)      # 'ENTER : CY 21/12/26' (SWIC 2026-12-24)
 PKG_WORD_RE = re.compile(r'^(?:WOODEN\s+)?(PALLETS?|PLTS?|CARTONS?|CTNS?|CASES?|BOX(?:ES)?|BOX\(ES\)|PACKAGES?|PKGS?|IBCS?|PAILS?|'
-                         r'SETS?|ROLLS?|REELS?|DRUMS?|BAGS?|BALES?|CRATES?|UNITS?|PIECES?|BUNDLES?|SKIDS?)\b', re.I)
+                         r'SETS?|ROLLS?|REELS?|DRUMS?|BAGS?|BALES?|CRATES?|UNITS?|PIECES?|BUNDLES?|SKIDS?|CANS?)\b', re.I)
 REEFER_RE = re.compile(r'(?:MINUS|-)\s*(\d{1,2}(?:\.\d)?)\s*(?:DEG|DEGREES|°|\'\s*C)', re.I)
 
 
@@ -362,6 +364,7 @@ def clean_status(parts):
     for p in parts:
         p = fix_thai_garble(p.replace('ลากตต', 'ลากตู้').replace('ตู้ลาก', 'ลากตู้'))   # 'ตู้ลากค่ะ' = ลากตู้
         p = re.sub(r'^\s*(?:STATUS|REMARKS?)\s*\.?\s*[:=]?\s*', '', p, flags=re.I).strip(' *"“”:')   # 'Status.: CY-CY'
+        p = re.sub(r'^\W*ENTER\s*[:=]\s*(CY|CFS|FCL|LCL)\b.*$', r'\1', p, flags=re.I)      # ตัดวันที่ท้ายคำสั่ง
         p = re.sub(r'^[=>\-\s]+', '', p)                                    # 'STATUS ===> ลากตู้ ด่วนมากค่ะ'
         if p and p not in out:
             out.append(p)
@@ -693,6 +696,45 @@ def mark_rects(pg):
     return out
 
 
+def drop_struck(pg, lines, words, boxes):
+    """ข้อความในช่องสินค้าที่ลูกค้าขีดฆ่าด้วยเส้นแดงพาดกลางตัวหนังสือ (หรือ StrikeOut) = ยกเลิก ไม่ใช่ข้อมูลที่ ENTER
+       (SWIC 2026-12-24 หน้า 10, 12) — คืน (บรรทัด, คำ, กรอบ, ข้อความที่ถูกขีดฆ่า) ; เส้นใต้ (ต่ำกว่าตัวหนังสือ) ไม่นับ"""
+    sl = next((l for l in lines if "SHIPPER'SLOAD" in nospace(l['t']).upper()), None)
+    if words is None or sl is None:
+        return lines, words, boxes, ''
+    try:
+        st = [pymupdf.Rect(d['rect']) for d in pg.get_drawings()
+              if d.get('color') and len(d['color']) >= 3 and d['color'][0] > 0.7 and max(d['color'][1:3]) < 0.4 and not d.get('fill')
+              and d['rect'].height < 3 and d['rect'].width >= 12 and {i[0] for i in d.get('items') or []} == {'l'}]
+    except Exception:
+        st = []
+    so = [pymupdf.Rect(a.rect) for a in pg.annots() or [] if a.type[1] == 'StrikeOut']
+
+    def hit(w):
+        h, wd = w[3] - w[1], max(w[2] - w[0], 1)
+        cov = lambda r: min(r.x1, w[2]) - max(r.x0, w[0]) >= 0.6 * wd
+        return w[1] > sl['y'] + 3 and (any(w[1] + 0.25 * h < (r.y0 + r.y1) / 2 < w[1] + 0.72 * h and cov(r) for r in st)
+                                       or any(r.y0 < (w[1] + w[3]) / 2 < r.y1 and cov(r) for r in so))
+    bad = [w for w in words if hit(w)]
+    if not bad:
+        return lines, words, boxes, ''
+    out = []
+    for l in lines:
+        t = l['t']
+        for w in bad:
+            if abs(w[1] - l['y']) < 3 and l['x'] - 2 <= w[0] <= l['x1']:
+                t = re.sub(r'(?<!\S)' + re.escape(w[4]) + r'(?!\S)', ' ', t, count=1)
+        t2 = re.sub(r'\s+', ' ', t).strip()
+        if t == l['t']:
+            out.append(l)
+        elif t2:
+            out.append(dict(l, t=t2))
+    is_st = lambda b: any(abs(b.x0 - r.x0) < 1 and abs(b.x1 - r.x1) < 1 and abs(b.y1 - 1 - r.y1) < 1 for r in st
+                          if any(w[1] + 0.25 * (w[3] - w[1]) < (r.y0 + r.y1) / 2 < w[1] + 0.72 * (w[3] - w[1])
+                                 and w[0] < r.x1 and r.x0 < w[2] for w in bad))
+    return out, [w for w in words if w not in bad], [b for b in boxes or [] if not is_st(b)], ' '.join(w[4] for w in bad)
+
+
 def parse_blform(lines, annots, page, gap_cut=False, boxes=None, words=None):
     """gap_cut (OCR ของสแกน): ตัดพื้นที่สินค้าที่ช่องว่างแนวตั้ง > 70pt — ใต้นั้นคือโน้ตลายมือ/ตรายางของลูกค้า
        boxes: กรอบสีแดงของลูกค้า — MARKS/DESC ตรวจเฉพาะข้อความในกรอบ"""
@@ -766,8 +808,9 @@ def parse_blform(lines, annots, page, gap_cut=False, boxes=None, words=None):
             blocks.append(cur)
         cons_lines = [l['t'] for l in blocks[1]] if len(blocks) > 1 else []
         noti_lines = [l['t'] for l in blocks[2]] if len(blocks) > 2 else []
-    cons = company_name(cons_lines)
-    notify = company_name(noti_lines)
+    _nolab = lambda ls_: [t for t in ls_ if not re.fullmatch(r'(?:Notify\s*Party|Consignee)\W*', t.strip(), re.I)]
+    cons = company_name(_nolab(cons_lines))
+    notify = company_name(_nolab(noti_lines))
     if re.match(r'^TO\s+(?:THE\s+)?ORDER', cons, re.I) and notify and not re.match(r'^SAME\s+AS', notify, re.I):
         rec['cons_note'] = f'ENTER Consignee = {cons} → ใช้ชื่อ Notify'
         cons = notify
@@ -800,7 +843,9 @@ def parse_blform(lines, annots, page, gap_cut=False, boxes=None, words=None):
                           and (min(l['x1'], b.x1) - max(l['x'], b.x0)) >= 0.6 * (l['x1'] - l['x']) for b in boxes or [])
     for l in sorted(cargo, key=lambda l: (l['y'], l['x'])):
         t = l['t']
-        if l is pkl or noise(t):
+        # 'SOC' ในช่อง MARKS ที่ลูกค้าตีกรอบ = MARKS จริง ไม่ใช่เศษของบรรทัดเลขตู้ (SWIC 2026-12-24)
+        _soc = nospace(t).upper() == 'SOC' and l['x'] < x_sl - 10 and (box_of(l) is not None or _ovl0(l))
+        if l is pkl or (noise(t) and not _soc):
             continue
         if is_status_line(t) and t != 'CY/CY':
             typed.append(t)
@@ -2656,8 +2701,12 @@ def parse_enter_bundle(path, bl_re, man_bls=()):
             # (แม้จะเขียน "ENTER ตามหน้า BL") ; (2) ไม่มีเครื่องหมาย + "ENTER ตามหน้า BL" → แจ้งทุกอย่างตามหน้า ตรวจทุกช่อง
             _all = re.search(r'ตามหน้า\s*(?:B\s*/?\s*L|บี\s*แอล|เอกสาร)|AS\s*PER\s*(?:THE\s*)?(?:B\s*/\s*L|BILL\s*OF\s*LADING)\b',
                              ' '.join([l['t'] for l in ls] + [a['t'] for a in an]), re.I)
-            recs = parse_blform(ls, an, p, boxes=mark_rects(_pg),
-                                words=_pg.get_text('words') if page_rot(_pg) not in ((0, -1), (0, 1)) else None)
+            _ls, _wd, _bx, _struck = drop_struck(
+                _pg, ls, _pg.get_text('words') if page_rot(_pg) not in ((0, -1), (0, 1)) else None, mark_rects(_pg))
+            recs = parse_blform(_ls, an, p, boxes=_bx, words=_wd)
+            if _struck:
+                for _r in recs.values():
+                    _r['struck'] = _struck
             if _all:
                 for _r in recs.values():
                     if not _r.get('cargo_marked'):
@@ -2961,8 +3010,11 @@ def parse_enter_bundle(path, bl_re, man_bls=()):
             if bl and not any("SHIPPER'S LOAD" in l['t'].upper() for l in ol)                     and not any(re.search(r'ATTACHED\s*RIDER', l['t'], re.I) for l in ol):
                 # จดหมายแก้ MANIFEST ที่เป็นภาพสแกน (NEXUS: CNEE : / MARKS&NO. / DESCRIPTION OF GOODS — KMBK หน้า 39)
                 # → ตัวอ่านจดหมายตัวเดียวกับหน้าที่มีข้อความ ใช้เมื่ออ่านได้ทั้งผู้รับและน้ำหนัก/จำนวน
-                _lt = [dict(l, t=_ocr_num(l['t'])) for l in ol]
+                _np = _ocr_nippon_lines(doc[p - 1], ol)
+                _lt = _np or [dict(l, t=_ocr_num(l['t'])) for l in ol]
                 _lr = parse_letter(_lt, A[p - 1], p).get(bl) or next(iter(parse_letter(_lt, A[p - 1], p).values()), None)
+                if _lr and _np:
+                    apply_profile(_lr, _np, [])
                 # ตารางแนวนอน (PHOENIX job-06 หน้า 59) ตัวอ่านจดหมายได้หัวคอลัมน์เป็นชื่อผู้รับ / B/L ปนใน MARKS → ไม่ใช้
                 _bad = re.search(r'GROSS|WEIGHT|DESCRIPTION|MARKS|QUANTITY', _lr.get('cons') or '', re.I) if _lr else True
                 if _lr and _lr.get('cons') and not _bad and 'HASL' not in (_lr.get('marks') or '').upper()                         and (_lr.get('gw') or _lr.get('pkgs')) and not r.get('cons'):
@@ -3032,6 +3084,10 @@ def parse_enter_bundle(path, bl_re, man_bls=()):
             if rd and (not r.get('desc') or re.search(r'AS\s*PER\s*ATTACHED', r['desc'], re.I)):
                 r['desc'] = rd
             _cut = r.pop('pkgs_cut', None)
+            if r.get('pkgs') is None and _cut is None:      # อ่านจำนวนในแถวไม่ได้ → ยอดที่พิมพ์ไว้ใน DESC เอง
+                _mt = re.search(r'\bTOTAL\s*PACKAGES?\s*:?\s*([\d,]+)\s+((?:TIN\s+)?[A-Z]{3,})', r.get('desc') or '', re.I)
+                if _mt:
+                    r['pkgs'], r['pkgtype'] = int(_mt.group(1).replace(',', '')), _mt.group(2)
             if _cut:                    # ใช้ยอด 'TOTAL: 123 PIECES' ของใบแนบ ถ้าลงท้ายด้วยเลขที่อ่านได้ ; ไม่มี = เว้นว่าง
                 _mt = re.search(r'\bTOTAL\s*:?\s*([\d,]+)\s+[A-Z]{3,}', r.get('desc') or '', re.I)
                 _tv = int(_mt.group(1).replace(',', '')) if _mt else None
@@ -3201,6 +3257,8 @@ def _ocr_num(t):
     t = re.sub(r'(\d\.)\s+(?=[lI][\dØøeoOD]{1,3}\b)', r'\1', t)
     # 'UN: 3077' ที่ OCR อ่านเป็น 'IJN: 3077' (SWDN p.1 2026-12-03)
     t = re.sub(r'\bI[JIl]N(?=\s*:?\s*\d{4}\b)', 'UN', t)
+    # น้ำหนักติดหน่วย ('le,000KG' = 10,000KG)
+    t = re.sub(r'\b(?=[^\s]*\d)[\dØøeoOlI]{1,3},[\dØøeoO]{3}(?=KGS?\b)', lambda m: m.group(0).translate(_OCR_DIGIT), t)
     # หลักพันคั่นด้วยช่องว่าง ('17 760.eae KGS' = 17,760.000 — SWBT p.6)
     t = re.sub(r'\b(\d{1,3})\s(?=[\dØøeoOD]{3}[.,][\dØøeoOD])', r'\1,', t)
     return ' '.join(fix(w) for w in t.split())
@@ -3525,6 +3583,38 @@ def _ocr_join_sl(ol):
     return out
 
 
+def _ocr_nippon_lines(pg, ol):
+    """จดหมาย NIPPON EXPRESS ที่ตัวหนังสือเป็นเส้น (ไม่มีชั้นข้อความ — SWIC 2026-12-24 หน้า 6): OCR ตัดหัวจดหมายเป็นหลายชิ้น
+       และบางรอบอ่าน 'W/T:' / เลข M/M หาย → เติมชิ้นที่ 200 และ 400 dpi อ่านได้ตรงกัน แล้วเติมป้าย W/T ที่แถวกลาง"""
+    ns = nospace(' '.join(l['t'] for l in ol)).upper()
+    if 'EXPRESSLOGISTICS' not in ns or 'NIPPON' not in ns or 'QUANTITY&DESCRIPTIONS' not in ns:
+        return None
+    out = [dict(l, t=_ocr_num(l['t'])) for l in ol]
+    if BROWSER_OCR is None:
+        a, b = ([dict(l, t=_ocr_num(l['t'])) for l in ocr_page(pg, dpi=q)] for q in (200, 400))
+        hit = lambda l, ls: any(abs(o['y'] - l['y']) < 5 and min(o['x1'], l['x1']) > max(o['x'], l['x']) for o in ls)
+        out += [l for l in a if not hit(l, out) and any(o['t'] == l['t'] and abs(o['y'] - l['y']) < 4
+                                                        and abs(o['x'] - l['x']) < 6 for o in b)]
+    pk = next((l for l in out if re.match(r'^PKG\s*:', l['t'], re.I)), None)
+    mm = next((l for l in out if re.match(r'^M/M\s*:', l['t'], re.I)), None)
+    if pk and mm and not any(re.match(r'^W/T\s*:', l['t'], re.I) for l in out):
+        wv = next((l for l in out if pk['y'] + 5 < l['y'] < mm['y'] - 5 and pk['x'] < l['x'] < pk['x'] + 60
+                   and re.fullmatch(r'[\d,.]+', l['t'])), None)
+        if wv:
+            out.append({'x': pk['x'], 'x1': pk['x1'], 'y': wv['y'], 't': 'W/T:'})
+    # รายละเอียดใต้แถว M/M ที่ OCR ตัดเป็นสองชิ้น ('… (ABC' + '200)') → ต่อกลับ
+    if mm:
+        low, rest = [], [l for l in out if l['y'] <= mm['y'] + 5]
+        for l in sorted((l for l in out if l['y'] > mm['y'] + 5), key=lambda l: (round(l['y'] / 3), l['x'])):
+            if low and abs(low[-1]['y'] - l['y']) < 2 and 0 <= l['x'] - low[-1]['x1'] < 9:
+                low[-1] = dict(low[-1], x1=l['x1'], t=low[-1]['t'] + ' ' + l['t'])
+            else:
+                low.append(l)
+        out = rest + low
+    top = min(l['y'] for l in out)
+    return [{'x': 40, 'x1': 300, 'y': top - 10, 't': 'NIPPON EXPRESS LOGISTICS'}] + out
+
+
 def _ocr_blform_lines(ol, bl):
     """บรรทัด OCR ของ ARRIVAL NOTICE → รูปแบบที่ parse_blform อ่านได้: แก้เลข 0 มีขีด, เลข B/L = B/L ใน MF ที่จับคู่แล้ว,
        ป้ายช่องที่ OCR อ่านเพี้ยน ('Cons i onee', 'btlfy Party'), แยก 'PACKAGESi SHIPPER'S LOAD' ที่ติดกันเป็นสองชิ้น"""
@@ -3610,6 +3700,12 @@ def _ocr_blform_lines(ol, bl):
     sd = next((o for o in out if o['t'].upper().startswith('SAID TO CONTAIN')), None)
     if sl and sd and 0 < sd['y'] - sl['y'] < 25 and sd['x'] < sl['x']:
         sl['x'] = sd['x']
+    # '(UN 0000 CLASS 0)' ที่อยู่ขวาของชื่อสินค้าแถวเดียวกันแต่ y สูงกว่าเล็กน้อย → เรียงต่อท้ายชื่อสินค้า (SWIC 2026-12-24)
+    for o in out:
+        if re.match(r'^\(\s*UN\b', o['t'], re.I):
+            q = next((r for r in out if r is not o and 0 <= r['y'] - o['y'] < 2 and 0 < o['x'] - r['x1'] < 60), None)
+            if q:
+                o['y'] = q['y']
     return _fix_an_labels(out)
 
 
@@ -3911,10 +4007,20 @@ def apply_bundle_rules(MAN, ENT):
             e['marks_nodecl'] = um
             e['marks'] = m['marks'] if re.fullmatch(r'\s*(?:N\s*/\s*M|NO\s*MARKS?|-)?\s*', m.get('marks') or '') \
                 else '(ลูกค้าไม่ได้แจ้ง MARKS)'
+        # MARKS ถูกขีดฆ่าหมด = ลูกค้าไม่มี MARKS ; MF ว่าง / N/M / NO MARKS ถือว่าตรง
+        if e.get('struck') and not e.get('marks') and re.fullmatch(
+                r'\s*(?:N\s*/\s*M|NO\s*MARKS?(?:\s*(?:&|AND)?\s*NO\s*NUMBERS?)?|-)?\s*', m.get('marks') or '', re.I):
+            e['marks'] = m.get('marks') or ''
         # ช่องตัวเลขนอกกรอบแดง (ลูกค้าตีกรอบช่องอื่นในแถวเดียวกัน) = ไม่ได้แจ้ง → ใช้ค่า MF (ไม่ตรวจ) บอกค่าเดิมในหมายเหตุ
         _mfv = {'pkgs': lambda: be.pkgnum(m.get('pkg_hdr')), 'gw': lambda: be.num(m.get('gw')),
                 'meas': lambda: be.num(m.get('meas'))}
-        for k in e.pop('skip_fields', None) or []:
+        # ผู้ใช้ 2026-12-24: ไม่ได้ตีกรอบทั้ง G.W. และ MEAS. = เอาทั้งสองช่องตามหน้า B/L เสมอ → ตรวจกับ MF ทั้งคู่ ;
+        # G.W. ต้องมีแน่ → ตรวจทุกครั้งแม้อยู่นอกกรอบ (กฎ MEAS. = 0.000 เหลือเฉพาะเมื่อตีกรอบ G.W. แต่เว้น MEAS.)
+        _skip = e.pop('skip_fields', None) or []
+        if 'gw' in _skip:
+            e['per_bl_num'] = [k for k in ('gw', 'meas') if k in _skip]
+            _skip = [k for k in _skip if k not in ('gw', 'meas')]
+        for k in _skip:
             v = _mfv[k]()
             if k == 'meas':
                 # ผู้ใช้ 2026-11-27 (SWDN 1002364): MEAS. นอกกรอบ = ลูกค้าไม่แจ้ง MEAS. → MF ต้องเป็น 0.000 ;
@@ -3929,6 +4035,16 @@ def apply_bundle_rules(MAN, ENT):
         for k in ('marks', 'desc'):
             if be.same_detail(e[k], m[k]) is False:
                 extra = _subseq_extra(m[k], e[k])
+                # ชื่อสินค้าในกรอบแดงมีคำมากกว่า MF ('ABC SCRAP' ≠ 'ABC' — SWIC 2026-12-24) = MF ขาดคำ ต้องเตือน ;
+                # เฉพาะคำล้วน 1–3 คำต่อท้าย/นำหน้าชื่อ (ไม่ใช่จำนวน น้ำหนัก ป้าย หรือยอดรวม ที่ MF ตัดออกได้)
+                _bx = e.get('desc_inbox') if k == 'desc' else None
+                if extra and _bx and _an(_bx) in (_an(m[k]) + _an(extra), _an(extra) + _an(m[k])) \
+                        and re.fullmatch(r'[A-Za-z]+(?:\s+[A-Za-z]+){0,2}', extra) and not re.search(
+                            r'\b(?:SAY|TOTAL|ONLY|ENTER|STATUS|CY|FCL|LCL|DESCRIPTION|OF|GOODS|SURRENDERED|COPY|FREIGHT|PREPAID|COLLECT|PAY|DO)\b',
+                            extra, re.I) \
+                        and not set(extra.upper().split()) <= set(re.findall(r'[A-Z]+', str(m[k]).upper())):
+                    e[k] = _bx
+                    continue
                 if extra is not None:
                     e[k + '_full'] = e[k]
                     e[k + '_extra'] = extra
@@ -4118,7 +4234,11 @@ def annotate_report(outpath, MAN, ENT, info):
             if ENT[bl].get('marks_nodecl'):
                 prefix += (f"MARKS ไม่ได้ทำเครื่องหมาย (กรอบแดง / ป้ายสี / ขีดเส้นใต้) = ลูกค้าไม่ได้แจ้ง → MF ต้องไม่มี MARKS "
                            f"(ENTER พิมพ์: {ENT[bl]['marks_nodecl']}) ; ")
+            if ENT[bl].get('struck'):
+                prefix += f"ลูกค้าขีดฆ่า: {ENT[bl]['struck']} (ไม่นำมาตรวจ) ; "
             _lb = {'pkgs': 'TOTAL PKG', 'gw': 'G.W.', 'meas': 'MEAS.'}
+            if ENT[bl].get('per_bl_num'):
+                prefix += f"{' / '.join(_lb[k] for k in ENT[bl]['per_bl_num'])} ไม่ได้ตีกรอบ = ใช้ตามหน้า B/L (ตรวจกับ MF) ; "
             for k, v in (ENT[bl].get('unboxed') or {}).items():
                 if k == 'meas':
                     prefix += (f"MEAS. ไม่อยู่ในกรอบแดงของลูกค้า = ไม่ได้แจ้ง → MF ต้องเป็น 0.000 "
@@ -4146,6 +4266,21 @@ def annotate_report(outpath, MAN, ENT, info):
                 s.value = f"⚠ ENTER เป็นภาพสแกน — ตรวจด้วยตา" if bl in by_cont else s.value
         if prefix:
             note.value = prefix + (note.value or '')
+    # ผู้ใช้ 2026-12-24: สรุปผลสั้น ๆ — 'ไม่มี M/F' / 'ไม่มี ENTER' / 'อ่านด้วย OCR/ตรวจด้วยตา' ; ข้อความที่เหลือย้ายไปต้นหมายเหตุ
+    _short = (('แต่ไม่มีใน MANIFEST', '⚠ ไม่มี M/F', '⚠ มีใน ENTER แต่ไม่มีใน MANIFEST — เสี่ยงตกหล่นจากใบขน'),
+              ('ไม่มีเอกสาร ENTER เทียบ', '⚠ ไม่มี ENTER', '⚠ ไม่มีเอกสาร ENTER เทียบ'),
+              ('อ่านด้วย OCR — ตรวจด้วยตา', '⚠ อ่านด้วย OCR/ตรวจด้วยตา', '⚠ อ่านด้วย OCR — ตรวจด้วยตา'))
+    for r in range(5, ws.max_row + 1):
+        s = ws.cell(r, c_sum)
+        v = str(s.value or '')
+        hit = next((h for h in _short if h[0] in v), None)
+        if not hit or str(ws.cell(r, 2).value or '').startswith('TOTAL'):
+            continue
+        rest = ' ; '.join(t for t in v.split(' ; ') if t.strip() != hit[2])
+        s.value = hit[1]
+        if rest:
+            nt = ws.cell(r, c_note)
+            nt.value = f"สรุป: {rest} ; {nt.value or ''}"
     # ข้อความที่ขึ้นต้นด้วย '=' (ลูกค้าพิมพ์ 'STATUS ===> ลากตู้') openpyxl เขียนเป็นสูตร → Excel เปิดแล้วต้อง Repair
     # และลบค่าทิ้ง — บังคับเป็นข้อความ (รายงานนี้ไม่มีสูตรจริง)
     for wsx in wb.worksheets:
@@ -4169,6 +4304,26 @@ def _find_one(patterns, folder):
 # เป็นก้อน: แถวจำนวน (B = จำนวน, C = หน่วย, D = น้ำหนัก, E = KGS) / แถว CBM / MARKS (คอลัมน์ A) + DESC (คอลัมน์ B–C)
 # แล้วปิดก้อนด้วย CONSIGNEE : / CONT.NO.: / B/L NO.: — ค่าจาก Excel ตรงตัว ใช้แทนค่าที่ OCR จากหน้าสแกนของชุดเดียวกัน
 _XL_LBL = re.compile(r'^\s*(CONSIGNEE|CONT(?:AINER)?\.?\s*NO|B\s*/\s*L\s*NO)\.?\s*:?', re.I)
+
+
+def is_edi_report(path):
+    """ไฟล์ Excel ที่เป็นรายงานผลตรวจ (EDI.xlsx ที่โปรแกรมนี้สร้าง) — ไม่ใช่ MANIFEST"""
+    if not path.lower().endswith(('.xls', '.xlsx')):
+        return False
+    try:
+        import openpyxl
+        with open(path, 'rb') as f:
+            b = f.read()
+        if b[:4] != b'PK\x03\x04':
+            return False
+        ws = openpyxl.load_workbook(io.BytesIO(b), read_only=True).worksheets[0]
+        for row in ws.iter_rows(min_row=1, max_row=6, values_only=True):
+            t = [str(v or '') for v in row]
+            if any('สรุปผล' in v for v in t) and any('B/L' in v for v in t):
+                return True
+    except Exception:
+        pass
+    return False
 
 
 def is_xlsx_attached(path):
@@ -4268,10 +4423,16 @@ def main(argv=None):
     # (เว็บส่งทุกไฟล์ .xls/.xlsx มาเป็น --manifest — แยก ENTER Excel ออกจากรายการนั้นด้วย)
     xl_ents = [p for p in dict.fromkeys(mfs + sorted(glob.glob(os.path.join(indir, '*.xlsx')))) if is_xlsx_attached(p)]
     mfs = [p for p in mfs if p not in xl_ents]
+    reps = [p for p in mfs if is_edi_report(p)]  # รายงานผลตรวจที่ใส่ปนมา → ไม่ใช้เป็น MF
+    mfs = [p for p in mfs if p not in reps]
+    for p in reps:
+        print(f'ไม่ใช้ไฟล์ {os.path.basename(p)} — เป็นรายงานผลตรวจ EDI ไม่ใช่ MANIFEST')
     pdfs = sorted(glob.glob(os.path.join(indir, '*.pdf')))
     if not mfs:                                  # MF แบบ PDF (ชื่อขึ้นต้น MF / MANIFEST)
         mfs = [p for p in pdfs if re.match(r'(MF|MANIFEST)', os.path.basename(p), re.I)]
     ents = [p for p in (a.enter or '').split('|') if p] or [p for p in pdfs if p not in mfs]
+    if not mfs and reps:
+        sys.exit(f'!! ไม่พบไฟล์ MANIFEST — {os.path.basename(reps[0])} เป็นรายงานผลตรวจ EDI ไม่ใช่ MF ; ใส่ไฟล์ MF (.xls / .xlsx) ของเรือ')
     if not mfs or not ents:
         sys.exit('!! ไม่พบไฟล์ MANIFEST (.xls) หรือ ENTER (.pdf) — วางไว้ใน input/ หรือระบุ --manifest/--enter')
     manifest, enter = mfs[0], ents[0]
@@ -4295,6 +4456,8 @@ def main(argv=None):
     print('ENTER    : ' + (' + '.join(f'{n} (หน้า {s}-{e})' for n, s, e in enter_map) if enter_map else enter))
 
     MAN, vessel, man_declared, bl_re = be.parse_manifest(manifest)
+    if not MAN and len(mfs) == 1:
+        sys.exit(f'!! ไม่พบ B/L ในไฟล์ {os.path.basename(manifest)} — ไฟล์นี้ไม่ใช่ CARGO MANIFEST ; ตรวจว่าใส่ไฟล์ MF ถูกไฟล์')
     for extra_mf in mfs[1:]:
         M2, v2, d2, re2 = be.parse_manifest(extra_mf)
         for k, v in M2.items():

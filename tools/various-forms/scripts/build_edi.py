@@ -366,6 +366,8 @@ def canon_pkg(s):
               'ROLL', 'BAG', 'BALE', 'CRATE', 'UNIT', 'PIECE', 'SKID', 'BUNDLE', 'PAIL', 'TRAY', 'TANK', 'IBC'):
         if w in u:
             return w   # WOODEN CASE ≠ CASE — ผู้ใช้ยืนยัน 2026-11-06 (933329J: ENTER 2 WOODEN CASES / M/F CASE)
+    if re.search(r'\bCANS?\b', u):       # '100 CA (CAN, RECTANGULAR(s))' = 'TIN CANS' (เดิมได้ 'S') — SWIC 2026-12-24
+        return 'CAN'
     m = re.match(r'^\s*[\d,]*\s*([A-Z]{2,3})\b', u)
     if m and m.group(1) in PKG_KIND:
         return PKG_KIND[m.group(1)]
@@ -589,9 +591,47 @@ def _pdf_manifest_rows(path):
     return rows
 
 
+def _xlsx_rows(path):
+    """[bundle-enter-check] MANIFEST แบบ .xlsx (xlrd อ่านได้เฉพาะ .xls) — คืนแถวแบบเดียวกับ _xls_rows
+       (ตัวเลขเป็น float, เซลล์ว่างเป็น '')"""
+    import openpyxl
+    from openpyxl.utils.datetime import to_excel
+    import io
+    with open(path, 'rb') as f:                  # เปิดจากเนื้อไฟล์ — ไฟล์ .xlsx ที่ถูกตั้งชื่อเป็น .xls ก็อ่านได้
+        ws = openpyxl.load_workbook(io.BytesIO(f.read()), data_only=True).worksheets[0]
+    rows = []
+    for cells in ws.iter_rows():
+        vals = []
+        for x in cells:
+            v, fmt = x.value, str(x.number_format or '')
+            if v is None:
+                v = ''
+            elif isinstance(v, bool):
+                v = int(v)
+            elif isinstance(v, (int, float)):
+                v = float(v)
+                if '%' in fmt:
+                    v = f'{v * 100:g}%'
+                elif re.fullmatch(r'0{2,}', fmt.strip()) and v == int(v) and v >= 0:
+                    v = str(int(v)).zfill(len(fmt.strip()))
+            elif not isinstance(v, str):
+                try:
+                    v = float(to_excel(v))
+                except Exception:
+                    v = str(v)
+            vals.append(v)
+        while vals and vals[-1] == '':
+            vals.pop()
+        rows.append(vals)
+    return rows
+
+
 def _xls_rows(path):
     """แถวของชีตแรก. เซลล์ตัวเลขที่จัดรูปแบบเป็น % (เช่น MARKS '100%' ที่ Excel เก็บเป็น 1.0)
        แปลงกลับเป็นข้อความตามที่แสดงในไฟล์ — ไม่งั้น '100%' กลายเป็น '1' (M INTER 2026-11-25)."""
+    with open(path, 'rb') as f:
+        if f.read(4) == b'PK\x03\x04':          # เนื้อไฟล์เป็น .xlsx
+            return _xlsx_rows(path)
     try:
         book = xlrd.open_workbook(path, ragged_rows=True, formatting_info=True)
     except Exception:
@@ -1730,7 +1770,8 @@ def parse_enter_layout_j(doc, bl_re, ent_annot):
             continue
 
         def val(label):
-            ly = next((y for y, x, t in items if x < 80 and re.match(rf'^{label}\s*:?$', t, re.I)), None)
+            # x < 100: ป้าย CONSIGNEE เยื้องขวา (x 83) — SWIC 2026-12-24
+            ly = next((y for y, x, t in items if x < 100 and re.match(rf'^{label}\s*:?$', t, re.I)), None)
             if ly is None:
                 return ''
             v = ' '.join(t for y, x, t in items if abs(y - ly) < 4 and x >= 130 and t != ':')
