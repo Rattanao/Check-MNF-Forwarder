@@ -28,7 +28,7 @@ body { margin: 0; font-family: "Sarabun", Tahoma, sans-serif; font-size: 15px; c
 button { font: inherit; color: inherit; }
 
 /* แถบบน */
-/* แท็บสลับ SVMS / WWW-HAL / Forwarder / Grand Summary (เฉพาะเครื่องที่เปิดมาจาก SVMS) */
+/* แท็บสลับ SVMS / WWW-HAL / Forwarder (เฉพาะเครื่องที่เปิดมาจาก SVMS) */
 .apptabs { display: none; }
 body.has-tabs { --tabs-h: 54px; }
 body.has-tabs .apptabs{height:var(--tabs-h);display:flex;position:relative;z-index:2;align-items:center;gap:14px;padding:0 18px 4px;background:linear-gradient(#22439c,#142a63);box-shadow:0 3px 10px #0006}
@@ -137,7 +137,7 @@ body.locked .layout, body.locked .side, body.locked .guide, body.locked .burger 
 </head>
 <body>
 
-<nav class="apptabs" aria-label="Programs"><a href="http://127.0.0.1:8765/" data-win="svms" target="_blank">SVMS</a><a href="https://rattanao.github.io/WWW-HAL/" data-win="wwwhal" target="_blank">WWW-HAL</a><a class="on" href="#" aria-current="page">Forwarder</a><a href="http://127.0.0.1:8765/grand/" data-win="grand" target="_blank">Grand Summary</a></nav>
+<nav class="apptabs" aria-label="Programs"><a href="http://127.0.0.1:8765/" data-win="svms" target="_blank">SVMS</a><a href="https://rattanao.github.io/WWW-HAL/" data-win="wwwhal" target="_blank">WWW-HAL</a><a class="on" href="#" aria-current="page">Forwarder</a></nav>
 
 <header class="topbar">
   <button class="burger" id="burger" aria-label="Open/close menu">
@@ -354,8 +354,8 @@ $("signOut").addEventListener("click", e => {
   } catch (e) { return; }
   document.body.classList.add("has-tabs");
   (function(me){
-  // the pages (SVMS, WWW-HAL, Forwarder, Grand Summary) tell each other their window, so a tab goes back to the open page, no reload, no second copy
-  var OK=['http://127.0.0.1:8765','http://localhost:8765','https://rattanao.github.io'],NM=['svms','wwwhal','forwarder','grand'],P={};
+  // the 3 pages (SVMS, WWW-HAL, Forwarder) tell each other their window, so a tab goes back to the open page, no reload, no second copy
+  var OK=['http://127.0.0.1:8765','http://localhost:8765','https://rattanao.github.io'],NM=['svms','wwwhal','forwarder'],P={};
   window.name=me;window.halPeers=P;
   function hi(w){try{if(w&&w!==window&&!w.closed)w.postMessage({halTab:me},'*')}catch(e){}}
   function all(){var w=window.opener,i,k,q;for(i=0;w&&i<5;i++){hi(w);try{w=w.opener}catch(e){w=null}}
