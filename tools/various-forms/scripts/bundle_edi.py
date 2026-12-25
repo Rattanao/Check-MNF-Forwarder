@@ -488,6 +488,18 @@ def scanner_text_only(pg):
     return bool(tr) and all(t.get('type') == 3 for t in tr) and len(pg.get_image_info()) >= 1
 
 
+def _scan_text_no_bl(pg, lines, annots):
+    """สแกนเต็มหน้าที่ข้อความของหน้าเป็น OCR ล่องหนของเครื่องสแกนล้วน (ไม่นับ FreeText ของลูกค้า) และไม่มีเลข B/L ที่ถูกรูป"""
+    try:
+        tr = pg.get_texttrace()
+    except Exception:
+        return False
+    inv = sum(1 for t in tr if t.get('type') == 3)
+    if not inv or len(tr) - inv > len(annots) or not pg.get_image_info():
+        return False
+    return not re.search(r'HASL[A-Z][A-Z0-9]\d{8,}', nospace(' '.join(l['t'] for l in lines if not in_annot(l, annots))))
+
+
 def page_kind(pg, lines):
     # ชนิดหน้าดูจากข้อความของหน้าเอง — ไม่ใช่ข้อความ OCR ในภาพที่วางทับ (สกรีนช็อต B/L มี SHIPPER'S LOAD) KUS 2026-11-30
     ns = nospace(' '.join(l['t'] for l in lines if not l.get('img_ocr')))
@@ -1027,6 +1039,34 @@ def _apply_labelled_annots(rec, annots, lc, ln):
     return used
 
 
+_TYPED_LBL = [('cons', r'(?:CONSIGNEE|CNEE)'), ('pkgs', r'(?:QUANTITY(?:\s*PACKAGE)?|NO\.?\s*OF\s*PKGS?|PACKAGES?)'),
+              ('marks', r'(?:SHIPPING\s*)?MARKS?(?:\s*&\s*NOS?\.?)?'), ('desc', r'(?:CARGO\s*)?DESCRIPTION(?:\s*OF\s*GOODS)?'),
+              ('gw', r'(?:GROSS\s*WEIGHT|G\.?W\.?)'), ('meas', r'(?:MEASUREMENT|MEAS\.?|CBM)'), ('status_raw', r'STATUS')]
+
+
+def typed_sheet(annots):
+    """FreeText ก้อนเดียวที่ลูกค้าพิมพ์ครบหลายช่องแบบ 'ป้าย: ค่า' ทับใบ B/L ('QUANTITY: … / CONSIGNEE: … / MARKS: …' ≥ 4 ป้าย)
+       = สิ่งที่ลูกค้า ENTER จริง ใช้แทนค่าบน B/L (2026-12-25)"""
+    for a in annots:
+        v = {}
+        for p in a['lines']:
+            for k, pat in _TYPED_LBL:
+                m = re.match(rf'^{pat}\s*[:=]\s*(\S.*)$', p.strip(), re.I)
+                if m:
+                    v.setdefault(k, m.group(1).strip())
+                    break
+        if len(v) >= 4:
+            if 'pkgs' in v:
+                v['pkgs'], v['pkgtype'] = split_pkg(v['pkgs'])
+            for k in ('gw', 'meas'):
+                if k in v:
+                    v[k] = be.num(re.sub(r'[^\d.,]', '', v[k]))
+            if 'status_raw' in v:
+                v['status_raw'] = clean_status([v['status_raw']])
+            return {k: x for k, x in v.items() if x not in (None, '')}
+    return {}
+
+
 def parse_rider(lines, page):
     """ATTACHED RIDER ของ B/L: คืน (bl, marks, typed status lines, desc)
        desc = รายละเอียดใต้ '<< Description Information >>' (แทน 'AS PER ATTACHED DESCRIPTIONS' ของ B/L)"""
@@ -1101,7 +1141,7 @@ def parse_markno(lines, page):
 
 # ═══════════════ ตาราง AMENDMENT (Cargoport / ASIA ATLANTIC / INITIAL / Handle ฯลฯ) ═══════════════
 def _status_value(lines, l):
-    m = re.match(r'^\s*STATUS\s*[:=]?\s*(.*)$', l['t'], re.I)
+    m = re.match(r'^[\s*]*STATUS\s*[:=]?\s*(.*)$', l['t'], re.I)
     v = (m.group(1) if m else l['t']).strip(' :')
     if not v:
         v = ' '.join(o['t'] for o in sorted(lines, key=lambda o: o['x'])
@@ -1195,6 +1235,8 @@ def parse_table_page(lines, annots, page):
             keep = [t for t in parts['QTY'] if re.fullmatch(r'\d[\d,]*', t.strip()) or PKG_WORD_RE.fullmatch(t.strip())
                     or re.fullmatch(r'(?:WOODEN\s+)?[A-Z]+\(S\)', t.strip())
                     or (split_pkg(t)[0] and PKG_WORD_RE.match(split_pkg(t)[1] or '') and len(t.split()) <= 3)]
+            if any(re.search(r'\d\s+[A-Z]', t) for t in keep):     # มี '1,234 CTNS' แล้ว → เลขล้วนยาว ('12345678') = HS CODE ใน DESC
+                keep = [t for t in keep if not re.fullmatch(r'\d{6,10}', t.strip())]
             if keep and len(keep) < len(parts['QTY']):
                 parts['DESC'] = [t for t in parts['QTY'] if t not in keep] + parts['DESC']
                 parts['QTY'] = keep
@@ -1223,7 +1265,7 @@ def parse_table_page(lines, annots, page):
         rec['status_raw'] = ' '.join(st)
         rows[bl] = rec
     page_status = [_status_value(lines, l) for l in lines
-                   if re.match(r'^\s*STATUS\b', l['t'], re.I) and not any(ay - 4 <= l['y'] < end_y for ay, _ in anchors[:1])]
+                   if re.match(r'^[\s*]*STATUS\b', l['t'], re.I) and not any(ay - 4 <= l['y'] < end_y for ay, _ in anchors[:1])]
     # คำไทยล้วน ('ลากตู้') ที่พิมพ์ใต้ตาราง นอกแถวของ B/L (Unique Freight Services — HAHM VN 2026-12-11 หน้า 54)
     page_status += [clean_status([l['t'].strip(' *"')]) for l in lines if l['y'] > end_y
                     and re.fullmatch(r'[\u0E00-\u0E7F\s*"]+', l['t'].strip()) and is_status_line(l['t'])]
@@ -2521,6 +2563,9 @@ def parse_letter(lines, annots, page, allow_no_bl=False):
                     more.append(o['t'])
                 rec[key] = ' '.join([v] + more).strip()
     typed = [l['t'] for l in body if is_status_line(l['t']) and not re.match(_L_DESC, l['t'], re.I)]
+    if not typed:        # '**CY/CY**' / 'CY/CY  ขอคืนตู้…' ลอยมุมขวาบน ไม่มีคำว่า STATUS (GLOBAL BANGKOK TRANSPORT 2026-12-25)
+        typed = [m.group(1) for l in body for m in [re.match(
+            r'^\W*((?:CY|CFS|FCL|LCL)\s*[/-]\s*(?:CY|CFS|FCL|LCL))(?=\W*(?:$|[\u0E00-\u0E7F]))', l['t'], re.I)] if m][:1]
     rec['status_raw'] = clean_status(typed + [p for a in annots for p in a['lines'] if is_status_line(p)
                                               or re.fullmatch(r'(?:CY|CFS)\s*/\s*(?:CY|CFS)', p.strip(), re.I)])
     rec['combined_text'] = True           # ข้อความอิสระ — MARKS/DESC ไม่ตรงให้เป็นสีส้ม (ให้คนยืนยัน)
@@ -2619,6 +2664,8 @@ def parse_enter_bundle(path, bl_re, man_bls=()):
         k = page_kind(pg, ls)
         if k == 'LETTER' and _garbled_text(ls):
             k = 'SCAN'                    # ชั้นข้อความเป็นรหัสฟอนต์ ('!"#!' — ARRIVAL NOTICE ฟอนต์ Type3, HAHM 2026-12-11 หน้า 20)
+        if k in ('LETTER', 'RIDER', 'BLFORM') and i + 1 not in garbled and _scan_text_no_bl(pg, ls, an):
+            k = 'SCAN'                    # สแกนเต็มหน้าที่ชั้นข้อความล่องหนไม่มีเลข B/L ที่อ่านได้ ('HAS1S000…') 2026-12-25
         if i + 1 not in garbled and _needs_ocr(k, ls, man_bls):
             k = 'SCAN'                    # ชั้นข้อความของสแกนอ่านไม่ได้ → อ่านภาพด้วย OCR แทน (DONGJIN CONFIDENT 0154S หน้า 10)
         kinds.append(k)
@@ -3090,6 +3137,15 @@ def parse_enter_bundle(path, bl_re, man_bls=()):
                         if k != 'pages' and v not in (None, '') and rb.get(k) in (None, ''):
                             rb[k] = v
                     r = rb
+            _ts = typed_sheet(A[p - 1])
+            if _ts:
+                r.update(_ts)
+                r['text_fields'] = sorted(set(r.get('text_fields') or []) | {k for k in ('cons',) if k in _ts})
+                _sc = [c for c in conts_in(*[a['t'] for a in A[p - 1]]) if c]      # เลขตู้ที่ลูกค้าพิมพ์ = ข้อความจริง
+                if _sc and set((r.get('cont') or '').split(';')) - set(_sc) and len(_sc) >= 2:
+                    r['cont'] = _ocr_cont_mf(conts_in(r.get('cont') or '', *_sc), man_bls.get(bl) if isinstance(man_bls, dict) else None)
+                r['cons_note'] = ((r.get('cons_note') or '') + ' ; ' if r.get('cons_note') else '') + \
+                    'ใช้ค่าที่ลูกค้าพิมพ์ทับบนใบ (' + ', '.join(k for k in ('cons', 'pkgs', 'marks', 'gw', 'meas') if k in _ts).upper() + ')'
             # อ่านได้แต่ป้าย 'ENTER B/L STATUS :' ส่วนค่าเป็นภาษาไทยที่ OCR อ่านไม่ได้ → แจ้งให้ตรวจด้วยตา ไม่ใช่ค่า STATUS
             if re.fullmatch(r'\W*(?:ENTER\s*)?(?:B\s*/?\s*L\s*)?STATUS\W*', r.get('status_raw') or '', re.I):
                 r['status_raw'] = ''
@@ -3318,7 +3374,29 @@ def _ocr_plain(t):
     return ''.join(c if c in 'Øø' else unicodedata.normalize('NFKD', c)[0] for c in t)
 
 
+def _bl_other_cargo(conts, cons_txt, m):
+    """หน้า ENTER มีเลขตู้ (check digit ถูก) แต่ไม่ตรงตู้ใดของ B/L นี้ใน MF และไม่มีชื่อผู้รับของ MF เลย = คนละ B/L
+       (ENTER รวม 2 ลำเรือ: เลข B/L ของอีกลำต่างจาก B/L ใน MF แค่ 1–2 ตัว — 2026-12-25)"""
+    mc = set(re.findall(r'[A-Z]{3}[UJZ]\d{7}', str((m or {}).get('cont') or '')))
+    conts = {c for c in conts if _iso6346_ok(c)}
+    if not mc or not conts or mc & conts:
+        return False
+    page = re.sub(r'[^A-Z0-9]', '', str(cons_txt or '').upper())
+    key = re.sub(r'[^A-Z0-9]', '', str((m or {}).get('cons') or '').upper())[:8]
+    return not (len(key) >= 4 and key in page)
+
+
 def _ocr_bl(lines, man_bls):
+    """เลข B/L ใน MF ที่ใกล้เลขบนหน้านี้ที่สุด — ไม่รับตัวที่เลขต่างกันและสินค้าบนหน้าเป็นของ B/L อื่นชัดเจน"""
+    b = _ocr_bl_near(lines, man_bls)
+    if b and isinstance(man_bls, dict):
+        ns = nospace(' '.join(l['t'] for l in lines))
+        if b not in ns and _bl_other_cargo(conts_in(_ocr_cont_fix(' '.join(_ocr_num(l['t']) for l in lines))), ns, man_bls[b]):
+            return None
+    return b
+
+
+def _ocr_bl_near(lines, man_bls):
     """เลข B/L จาก OCR ('HASLKØ226egee795') → B/L ใน MANIFEST ที่ใกล้ที่สุด (ต่างไม่เกิน 2 ตัว และไม่กำกวม)"""
     best = []
     for l in lines:
@@ -4094,13 +4172,32 @@ def _one_edit(a, b):
     return any(l[:i] + l[i + 1:] == s for i in range(len(l)))
 
 
+def note_other_vessel(MAN, ENT, vessel):
+    """B/L ที่ไม่มีใน MF และหน้า ENTER พิมพ์เที่ยวเรืออื่น (ENTER รวม 2 ลำเรือ — 2026-12-25) → หมายเหตุบอกว่าเป็นของเรือไหน"""
+    voy = set(re.findall(r'\d{4}[NSEW]\b', str(vessel or '').upper()))
+    out = {}
+    if not voy or CUR_DOC[0] is None:
+        return out
+    for bl, r in ENT.items():
+        if bl in MAN:
+            continue
+        txt = ' '.join(CUR_DOC[0][p - 1].get_text() for p in r.get('pages') or []).upper()
+        seen = set(re.findall(r'(?<!\d)\d{4}[NSEW]\b', txt))
+        if seen and not seen & voy:
+            out[bl] = '/'.join(sorted(seen))
+            r['cons_note'] = (r['cons_note'] + ' ; ' if r.get('cons_note') else '') + \
+                f"ใบนี้เป็นเรือเที่ยว {out[bl]} คนละลำกับ MF ({'/'.join(sorted(voy))}) — ใช้ MF ของเรือนั้นตรวจ"
+    return out
+
+
 def pair_bl_typos(MAN, ENT):
     """B/L ใน ENTER ที่ไม่มีใน MANIFEST แต่ต่างจาก B/L ใน MANIFEST (ที่ยังไม่มี ENTER) แค่ 1 ตัวอักษร
        = ลูกค้าพิมพ์เลข B/L ผิด (เช่น 'HASLK0000000000' ขาด 0 จาก HASLK00000000000) — ย้ายไปเทียบกับ
        B/L ที่ถูก และจำเลขที่พิมพ์ผิดไว้แจ้งในรายงาน. จับคู่เฉพาะเมื่อมีตัวเลือกเดียว ไม่เดาถ้ากำกวม"""
     pairs = []
     for bad in [b for b in ENT if b not in MAN]:
-        cand = [m for m in MAN if m not in ENT and _one_edit(bad, m)]
+        cand = [m for m in MAN if m not in ENT and _one_edit(bad, m)
+                and not _bl_other_cargo((ENT[bad].get('cont') or '').split(';'), ENT[bad].get('cons'), MAN[m])]
         if len(cand) == 1:
             good = cand[0]
             rec = ENT.pop(bad)
@@ -4527,6 +4624,7 @@ def main(argv=None):
         if gone:
             print(f'ไม่ตรวจ B/L ที่ขึ้นต้น {", ".join(skip)} ตามที่สั่ง ({len(gone)}): {", ".join(gone)}')
     typos = pair_bl_typos(MAN, ENT)
+    other_vsl = note_other_vessel(MAN, ENT, vessel)
 
     # MANIFEST พิมพ์จำนวน/ชนิดหีบห่อซ้ำในวงเล็บต้น DESCRIPTION ('(5 WOODEN CASE) ...') — เหมือน build_edi.main()
     _n = lambda s: re.sub(r'[^A-Z0-9]', '', str(s).upper())
@@ -4576,6 +4674,8 @@ def main(argv=None):
     extra =[b for b in ENT if b not in MAN]
     if extra:
         print(f'⚠️  B/L ที่มีใน ENTER แต่ไม่มีใน MANIFEST ({len(extra)}): {", ".join(extra)}')
+    if other_vsl:
+        print(f'⚠️  ในกลุ่มนี้เป็นคนละลำเรือกับ MF {len(other_vsl)} B/L: ' + ', '.join(f'{b} ({v})' for b, v in other_vsl.items()))
     # CONSIGNEE/MARKS/DESC ที่ MF มี '?' แต่ ENTER ไม่มี (annotate_report) — เพิ่มในรายการสรุปด้วย
     _ql = {'cons': 'CONSIGNEE', 'marks': 'MARKS', 'desc': 'DESC'}
     for bl, e in ENT.items():
