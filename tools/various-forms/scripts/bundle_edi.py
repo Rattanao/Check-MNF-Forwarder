@@ -51,8 +51,9 @@ CONT2_RE = re.compile(r'(?<![A-Z])[A-Z]{3}[UJZ]\d{7}')
 BL_TXT_RE = re.compile(r'HASL[A-Z](?:\d[A-Z])?\d{8,}[A-Z]?')     # + 'HASLJ0J000000000' (รหัสท่าเรือญี่ปุ่น มีตัวอักษรคั่น)
 BL_IN_TXT_RE = re.compile(r'HASL[A-Z](?:\d[A-Z])?\d{8,11}[A-Z]?(?![A-Za-z0-9])')   # ในข้อความที่มีช่องว่าง
 # 'Confirmed CY.' FreeText สีแดงบน ARRIVAL NOTICE = STATUS CY (SWBT p.19 2026-12-02)
-STATUS_KW = re.compile(r'STATUS|ลากตู้|ตู้ลาก|ลากตต|เปิดตู้|ขนส่ง|\bCFS\b|\bCONFIRMED\s+(?:CY|CFS)\b'
-                       r'|^\W*ENTER\s*[:=]\s*(?:CY|CFS|FCL|LCL)\b', re.I)      # 'ENTER : CY 21/12/26' (SWIC 2026-12-24)
+STATUS_KW = re.compile(r'STATUS|ลากตู้|ตู้ลาก|ลากตต|ลากต(?=[\s*.,)]|$)|เปิดตู้|ขนส่ง|\bCFS\b|\bCONFIRMED\s+(?:CY|CFS)\b'
+                       r'|^\W*ENTER\s*[:=]\s*(?:CY|CFS|FCL|LCL)\b'
+                       r'|^\W*(?:CY|CFS|FCL|LCL)\s+D\s*/\s*O\b|สถานะ\s*[:=]?\s*(?:CY|CFS|FCL|LCL)\b', re.I)      # 'ENTER : CY 21/12/26' (SWIC 2026-12-24)
 PKG_WORD_RE = re.compile(r'^(?:WOODEN\s+)?(PALLETS?|PLTS?|CARTONS?|CTNS?|CASES?|BOX(?:ES)?|BOX\(ES\)|PACKAGES?|PKGS?|IBCS?|PAILS?|'
                          r'SETS?|ROLLS?|REELS?|DRUMS?|BAGS?|BALES?|CRATES?|UNITS?|PIECES?|BUNDLES?|SKIDS?|CANS?)\b', re.I)
 REEFER_RE = re.compile(r'(?:MINUS|-)\s*(\d{1,2}(?:\.\d)?)\s*(?:DEG|DEGREES|°|\'\s*C)', re.I)
@@ -315,6 +316,8 @@ def in_annot(l, annots):
     lt = nospace(l['t'])
     return any(a['rect'].x0 - 3 <= l['x'] <= a['rect'].x1 and a['rect'].y0 - 3 <= l['y'] <= a['rect'].y1 + 1
                and (l['x'] >= a['rect'].x0 - 1 or len(lt) < 6 or lt[:6] in nospace(a['t']))
+               # บรรทัดของใบที่อยู่เหนือขอบบนกรอบ ('UN 1234 CL9' เหนือกรอบที่พิมพ์เพิ่ม) ต้องเป็นข้อความของ annotation จริง 2026-12-25
+               and (l['y'] >= a['rect'].y0 or len(lt) < 6 or l['x'] < a['rect'].x0 + 60 or lt[:6] in nospace(a['t']))
                for a in annots)
 
 
@@ -350,6 +353,7 @@ _TH_LITERAL = {'јѥдшѬҖ': 'ลากตู้'}
 
 
 def fix_thai_garble(s):
+    s = re.sub(r'ลากต(?=[\s*.,)]|$)', 'ลากตู้', s or '')      # MuPDF รุ่นบนเว็บทำสระ ู/้ หาย ('*** ลากต ***' 2026-12-25)
     for k, v in _TH_LITERAL.items():
         s = (s or '').replace(k, v)
     if not s or not re.search(r'[฀-๿][!-~]|[!-~][฀-๿]', s):
@@ -1009,11 +1013,16 @@ def _apply_labelled_annots(rec, annots, lc, ln):
     for a in annots:
         hits = {}
         free = []
+        more, last = [], None             # บรรทัดต่อของ 'Description: …' ที่ลูกค้าพิมพ์ (2026-12-25)
         for p in a['lines']:
+            if last == 'desc' and not re.search(r'[\u0E00-\u0E7F]|^[A-Za-z .&/]+[:=]', p) and not is_status_line(p) \
+                    and not CONT2_RE.search(p.upper()):
+                more.append(p.strip())
             for k, pat in LBL:
                 m = re.match(rf'^{pat}\s*[:=]\s*(.*)$', p, re.I)
                 if m:
                     hits[k] = m.group(1).strip()
+                    last = k
                     break
             else:
                 free.append(p)
@@ -1027,6 +1036,11 @@ def _apply_labelled_annots(rec, annots, lc, ln):
                 rec['cons'] = company_name(fr) if in_cons_box and len(fr) > 1 else fr[0]
             if 'pkgs' in hits:
                 rec['pkgs'], rec['pkgtype'] = split_pkg(hits['pkgs'])
+            if hits.get('desc') and (more or rec.get('desc_boxed')):
+                # ลูกค้าพิมพ์รายละเอียดเอง = สิ่งที่ลูกค้า ENTER (แทนข้อความในกรอบแดง) ; ข้อความเต็มของ B/L เก็บไว้หา DG
+                rec['desc_boxed'], rec['desc_boxed_full'] = ' '.join([hits.pop('desc')] + more), rec['desc']
+                rec['cons_note'] = (rec['cons_note'] + ' ; ' if rec.get('cons_note') else '') + \
+                    'DESC. ใช้ข้อความ "Description:" ที่ลูกค้าพิมพ์บนใบ'
             for k in ('desc', 'marks'):
                 if k in hits:
                     rec[k] = hits[k]
@@ -2411,6 +2425,28 @@ def parse_label_attached(lines, annots, page):
     return out
 
 
+def _letter_change(rec, body):
+    """จดหมายขอแก้ผู้รับ 'CONSIGNEE จากเดิม: ก … เปลี่ยนเป็น: ข' (UNITHAI 2026-12-25) — ผู้รับ = ชื่อหลัง 'เปลี่ยนเป็น'
+       และช่อง 'MARKS:' / 'PKGS: n CARTONS  n KGS  n CBM' ในจดหมายเดียวกัน (ฟอนต์ไทยบางไฟล์ถอด ่ เป็นอักษรอื่น)"""
+    if not re.match(r'^จากเดิม', rec.get('cons') or ''):
+        return
+    new = next((m.group(1) for l in body for m in [re.match(r'^\W*เปล\S{1,3}ยนเป\S{1,2}น\s*[:=]?\s*(\S.*)$', l['t'])] if m), None)
+    if not new:
+        return
+    rec['cons'] = new.strip()
+    val = lambda pat: next((m.group(1).strip() for l in body for m in [re.match(pat + r'\s*[:=]\s*(\S.*)$', l['t'], re.I)] if m), '')
+    if not rec['marks']:
+        rec['marks'] = val(r'^MARKS?')
+    pk = val(r'^(?:PKGS?|PACKAGES?|QUANTITY)')
+    m = re.match(r'([\d,]+)\s*([A-Za-z()]+)', pk)
+    if m and not rec['pkgs']:
+        rec['pkgs'], rec['pkgtype'] = int(m.group(1).replace(',', '')), m.group(2).upper()
+    for k, u in (('gw', r'KG[SM]?'), ('meas', r'(?:CBM|M3)')):
+        m = re.search(r'([\d,]+\.?\d*)\s*' + u + r'\b', pk, re.I)
+        if m and rec[k] is None:
+            rec[k] = be.num(m.group(1))
+
+
 def parse_letter(lines, annots, page, allow_no_bl=False):
     body = [l for l in lines if not in_annot(l, annots)]
     txt = ' '.join(l['t'] for l in body)
@@ -2562,6 +2598,7 @@ def parse_letter(lines, annots, page, allow_no_bl=False):
                         break                 # ค่าของป้ายถัดไป (มีป้ายอยู่ทางซ้ายแถวเดียวกัน)
                     more.append(o['t'])
                 rec[key] = ' '.join([v] + more).strip()
+    _letter_change(rec, body)
     typed = [l['t'] for l in body if is_status_line(l['t']) and not re.match(_L_DESC, l['t'], re.I)]
     if not typed:        # '**CY/CY**' / 'CY/CY  ขอคืนตู้…' ลอยมุมขวาบน ไม่มีคำว่า STATUS (GLOBAL BANGKOK TRANSPORT 2026-12-25)
         typed = [m.group(1) for l in body for m in [re.match(
@@ -3107,7 +3144,11 @@ def parse_enter_bundle(path, bl_re, man_bls=()):
                 def _rb_of(_ol):
                     _bl_l = _ocr_blform_lines(_ol, bl)
                     # ลายมือปากกา ไม่ใช่ข้อความพิมพ์ — แต่ตัวพิมพ์สีแดงที่อ่านเป็น STATUS ได้ ('CY/CY' job-07 หน้า 1) เก็บไว้
-                    _bl_l = [l for l in _bl_l if not handwritten(doc[p - 1], l) or is_status_line(l['t'])
+                    # ช่อง Consignee ที่ลูกค้าป้ายสี / ตีกรอบ: ตัวพิมพ์ใหญ่ยาว ๆ ใต้ป้ายคือชื่อที่พิมพ์บนใบ ไม่ใช่ลายมือ (2026-12-25)
+                    _cl = next((l for l in _bl_l if l['x'] < 90 and nospace(l['t']) == 'CONSIGNEE'), None)
+                    _keep = lambda l: _cl is not None and (l is _cl or (l['x'] < 90 and 0 < l['y'] - _cl['y'] < 25 and re.fullmatch(
+                        r"[A-Z0-9 .,()&'/-]{8,}", l['t'])))
+                    _bl_l = [l for l in _bl_l if _keep(l) or not handwritten(doc[p - 1], l) or is_status_line(l['t'])
                              or re.fullmatch(r'(?:CY|CFS|FCL|LCL)\s*/\s*(?:CY|CFS|FCL|LCL)', l['t'].strip(), re.I)]
                     # VN 2026-11-30: กรอบปากกาในภาพสแกน = เครื่องหมายของลูกค้าแบบเดียวกับกรอบแดงบน PDF ; คำ (สำหรับกรอบที่ครอบ
                     # บางส่วนของบรรทัด) แบ่งจากบรรทัด OCR ตามสัดส่วนตัวอักษร
@@ -3118,13 +3159,25 @@ def parse_enter_bundle(path, bl_re, man_bls=()):
                             _words.append((_l['x'] + _cw * _m.start(), _l['y'], _l['x'] + _cw * _m.end(), _l['y'] + 8, _m.group(0)))
                     return parse_blform(_bl_l, A[p - 1], p, gap_cut=True, boxes=ink_rects(doc[p - 1]), words=_words).get(bl)
                 rb = _rb_of(ol)
+                if BROWSER_OCR is not None:
+                    # หน้าเว็บ: อ่านทั้งรอบลบหมึก (ol) และรอบปกติ → ใช้รอบที่อ่านได้ครบช่องกว่า แล้วเติมช่องที่ว่างจากอีกรอบ
+                    _fk = ('cons', 'pkgs', 'pkgtype', 'gw', 'meas', 'marks', 'desc', 'dg')
+                    _sc0 = lambda x: sum(x.get(k) not in (None, '') for k in _fk) if x else -1
+                    _r0 = _rb_of(_ocr_join_sl(ocr_page(doc[p - 1])))
+                    if _sc0(_r0) > _sc0(rb):
+                        rb, _r0 = _r0, rb
+                    for k in _fk if rb and _r0 else ():
+                        if rb.get(k) in (None, '') and _r0.get(k) not in (None, ''):
+                            rb[k] = _r0[k]
                 # ตัวเลขที่ OCR อ่านแล้วไม่ตรง MF: อ่านซ้ำที่ 200 / 400 dpi แล้วใช้ค่าที่อ่านได้ตรงกันอย่างน้อย 2 ครั้ง
                 # (เลข 0 มีขีดที่ 300 dpi อ่านเป็น 9: '12,39ø' — KMGY 2026-12-11 หน้า 9) ; หน้าเว็บ OCR ครั้งเดียว
                 _mf = man_bls.get(bl) if isinstance(man_bls, dict) else None
                 if rb and _mf and BROWSER_OCR is None:
                     _mv = {'gw': be.num(_mf.get('gw')), 'meas': be.num(_mf.get('meas')), 'pkgs': be.pkgnum(_mf.get('pkg_hdr'))}
                     _bad = [k for k in _mv if rb.get(k) is not None and _mv[k] is not None and abs(rb[k] - _mv[k]) > 0.001]
-                    if _bad:
+                    _lack = [k for k, on in (('pkgtype', rb.get('pkgs') and not rb.get('pkgtype')),
+                                             ('dg', be.find_dg(str(_mf.get('desc') or '')) and not rb.get('dg'))) if on]
+                    if _bad or _lack:
                         _alt = [x for x in (_rb_of(_ocr_join_sl(_ocr_fill_ink(doc[p - 1], ocr_page(doc[p - 1], dpi=d), d)))
                                             for d in (200, 400)) if x]
                         for k in _bad:
@@ -3132,6 +3185,16 @@ def parse_enter_bundle(path, bl_re, man_bls=()):
                             _v, _c = _vs.most_common(1)[0] if _vs else (None, 0)
                             if _c >= 2 and _v != rb[k]:
                                 rb[k] = _v
+                        # ชนิดหีบห่อ / DG ที่รอบแรกอ่านไม่ออก (เส้นปากกา/กรอบชิดตัวหนังสือ) → เอาจากรอบที่อ่านได้ (2026-12-25)
+                        if 'pkgtype' in _lack:
+                            rb['pkgtype'] = next((x['pkgtype'] for x in _alt if x.get('pkgtype') and x.get('pkgs') == rb['pkgs']), '') \
+                                or next((m.group(1) for d in (200, 400) for l in ocr_page(doc[p - 1], dpi=d) for m in [re.match(
+                                    r"^(?:[\d.,]+\s*)?([A-Z]{3,}(?:\(S\))?)\W*SHIPPER'S LOAD", l['t'])] if m and PKG_WORD_RE.match(m.group(1))), '')
+                        if 'dg' in _lack:
+                            _dx = next((x for x in _alt if re.search(r'UN\D{0,5}\d{4}', x.get('dg') or '')
+                                        and 'CLASS' in x['dg'].upper()), None)
+                            if _dx:
+                                rb.update({k: _dx[k] for k in ('dg', 'desc', 'desc_boxed', 'desc_boxed_full') if _dx.get(k)})
                 if rb and rb.get('gw'):         # อ่านคอลัมน์น้ำหนักได้ = จับแนวฟอร์มได้ (จำนวนหีบห่ออาจว่างถ้าเลขเลอะ)
                     for k, v in r.items():      # ช่องที่ BLFORM ว่าง (เช่น STATUS CY/CY ที่พิมพ์บนฟอร์ม) เติมจากตัวอ่านเดิม
                         if k != 'pages' and v not in (None, '') and rb.get(k) in (None, ''):
@@ -3260,11 +3323,25 @@ def ocr_source(pg):
     return q
 
 
+def noink_pix(pg, dpi=300):
+    """ภาพขาวดำของหน้าที่ลบหมึกปากกาสี (จุดที่สีจัด) ออกแล้ว — ใช้ทั้งในเครื่องและหน้าเว็บ"""
+    import numpy as np
+    pix = pg.get_pixmap(dpi=dpi, colorspace=pymupdf.csGRAY)
+    rgb = pg.get_pixmap(dpi=dpi, colorspace=pymupdf.csRGB)
+    a = np.frombuffer(rgb.samples, dtype=np.uint8).reshape(rgb.height, rgb.stride)[:, :rgb.width * 3]
+    a = a.reshape(rgb.height, rgb.width, 3).astype(np.int16)
+    g = np.frombuffer(pix.samples, dtype=np.uint8).reshape(pix.height, pix.stride)[:, :pix.width].copy()
+    g[(a.max(axis=2) - a.min(axis=2)) > 60] = 255
+    return pymupdf.Pixmap(pymupdf.csGRAY, pix.width, pix.height, g.tobytes(), False)
+
+
 def ocr_page(pg, dpi=300, noink=False):
     """คืนบรรทัด OCR แบบเดียวกับ page_lines (พิกัด pt) — ไม่มี OCR (ไม่ใช่ Windows) คืน []
        noink: ลบหมึกปากกาสี (จุดที่สีจัด) ออกก่อน OCR — กรอบปากกาที่ตีชิดบรรทัดทำให้ OCR อ่านบรรทัดนั้นไม่ออก"""
     if BROWSER_OCR is not None:
-        raw = BROWSER_OCR.get(pg.number)
+        raw = BROWSER_OCR.get(-(pg.number + 1) if noink else pg.number)      # คีย์ลบ = รอบลบหมึกสีของหน้านั้น (2026-12-25)
+        if raw is None and noink:
+            return []
         if raw is None:
             OCR_WANTED.add(pg.number)
             return []
@@ -3280,13 +3357,7 @@ def ocr_page(pg, dpi=300, noink=False):
     pix = pg.get_pixmap(dpi=dpi, colorspace=pymupdf.csGRAY)
     if noink:
         try:
-            import numpy as np
-            rgb = pg.get_pixmap(dpi=dpi, colorspace=pymupdf.csRGB)
-            a = np.frombuffer(rgb.samples, dtype=np.uint8).reshape(rgb.height, rgb.stride)[:, :rgb.width * 3]
-            a = a.reshape(rgb.height, rgb.width, 3).astype(np.int16)
-            g = np.frombuffer(pix.samples, dtype=np.uint8).reshape(pix.height, pix.stride)[:, :pix.width].copy()
-            g[(a.max(axis=2) - a.min(axis=2)) > 60] = 255
-            pix = pymupdf.Pixmap(pymupdf.csGRAY, pix.width, pix.height, g.tobytes(), False)
+            pix = noink_pix(pg, dpi)
         except Exception:
             return []
     cdir = os.path.join(tempfile.gettempdir(), 'bundle_enter_ocr_cache')
@@ -3327,7 +3398,22 @@ def _ocr_fill_ink(pg, ol, dpi=300):
     """บรรทัดพิมพ์ที่ลูกค้าตีกรอบ/ขีดด้วยปากกาสีก่อนสแกน: OCR อ่านบรรทัดในกรอบหาย/ผิด (HAHM VN 2026-12-11 หน้า 37:
        กรอบปากกาน้ำเงินรอบบรรทัดชื่อสินค้า หายทั้งบรรทัด) → OCR อีกรอบแบบลบหมึกสี
        แล้วใช้บรรทัดของรอบนั้นแทนบรรทัดที่อยู่ในกรอบปากกา (หน้าเว็บไม่มีรอบนี้)"""
-    if BROWSER_OCR is not None or not ol:
+    if BROWSER_OCR is not None and ol:
+        # หน้าเว็บ (Tesseract): กรอบปากกาทำให้บรรทัดรอบ ๆ หายหรือติดกันทั้งแถว → ใช้รอบลบหมึกเป็นหลัก
+        # แล้วเติมบรรทัดที่มีเฉพาะรอบปกติ (ข้อความพิมพ์สี เช่น 'STATUS : CY')
+        ni = ocr_page(pg, dpi, noink=True)
+        _sl = lambda ls: any("SHIPPER'S LOAD" in l['t'].upper() for l in ls)
+        if len(ni) < 0.6 * len(ol) or (_sl(ol) and not _sl(ni)):    # แถวหลักของฟอร์มหายในรอบลบหมึก = ใช้รอบปกติ
+            return ol
+        # ป้ายสี (ไฮไลต์): รอบลบหมึกลบตัวหนังสือไปด้วย → บรรทัดที่รอบปกติอ่านได้ครบกว่าชัดเจนใช้ของรอบปกติ
+        _n = lambda l: len(re.sub(r'[^A-Z0-9]', '', l['t']))
+        for l in ol:
+            hit = [a for a in ni if abs(a['y'] - l['y']) < 5 and a['x'] >= l['x'] - 5 and a['x1'] <= l['x1'] + 5]
+            if _n(l) >= 8 and hit and sum(map(_n, hit)) < 0.7 * _n(l):
+                ni = [a for a in ni if a not in hit] + [l]
+        return ni + [l for l in ol if re.search(r'[A-Za-z0-9]{2}', l['t']) and not any(
+            abs(a['y'] - l['y']) < 8 and min(a['x1'], l['x1']) - max(a['x'], l['x']) > -5 for a in ni) and l not in ni]
+    if not ol:
         return ol
     rs = ink_rects(pg)
     if not rs:
@@ -3366,8 +3452,12 @@ def _ocr_num(t):
     t = re.sub(r'(\d[.,])\s+(?=[\dØøeoOD]{2,}(?![A-Za-z]))', r'\1', t)
     # ทศนิยมที่ขึ้นต้นด้วย l / I (= 1) หลังช่องว่าง ('5,752. lee' — HAHM 2026-12-11 หน้า 5)
     t = re.sub(r'(\d\.)\s+(?=[lI][\dØøeoOD]{1,3}\b)', r'\1', t)
+    # น้ำหนักที่หลักร้อยอ่านเป็นตัวอักษรทั้งก้อน ('12, gee. eee KGS' = 12,900.000) / 'TEMP:-e.5' = -0.5 (2026-12-25)
+    t = re.sub(r'\b(\d{1,3}),\s*([\dgØøeoOD]{3})\.\s*([\dØøeoOD]{2,4})(?=\s*KGS?\b)',
+               lambda m: f'{m.group(1)},{m.group(2)}.{m.group(3)}'.translate(_OCR_DIGIT), t)
+    t = re.sub(r'(TEMP\s*:?\s*[-+]?\s*)[eoøØ](?=\.\d)', r'\g<1>0', t)
     # 'UN: 3077' ที่ OCR อ่านเป็น 'IJN: 3077' (SWDN p.1 2026-12-03)
-    t = re.sub(r'\bI[JIl]N(?=\s*:?\s*\d{4}\b)', 'UN', t)
+    t = re.sub(r'\bI[JIl]N[\s:•.]*(?=\d{4}\b)', 'UN: ', t)
     # น้ำหนักติดหน่วย ('le,000KG' = 10,000KG)
     t = re.sub(r'\b(?=[^\s]*\d)[\dØøeoOlI]{1,3},[\dØøeoO]{3}(?=KGS?\b)', lambda m: m.group(0).translate(_OCR_DIGIT), t)
     # หลักพันคั่นด้วยช่องว่าง ('17 760.eae KGS' = 17,760.000 — SWBT p.6)
@@ -3788,6 +3878,8 @@ def _ocr_blform_lines(ol, bl):
     out = []
     for l in merged:
         t = _ocr_num(l['t']).replace('Ø', '0').replace('ø', '0')     # 'R4ØH SKRU0000000'
+        if BROWSER_OCR is not None:              # เส้นแบ่งคอลัมน์ที่ Tesseract อ่านเป็นเครื่องหมายหน้าบรรทัด ('{ FRESH …', "' HS CODE")
+            t = re.sub(r"^[\"'‘’“”{}\[\]|;+=~<>\\]+\s*(?=[A-Z0-9(])", '', t)
         t = re.sub(r'(?<=[A-Z]{4})[a-z]\b', '', t)                     # 'PACKAGESi' → 'PACKAGES'
         t = _ocr_cont_fix(t)
         # 'KGS' ของน้ำหนักติดหน้าเลข CBM ('KGSX25.e000 CBM' — HAHM 2026-12-11 หน้า 5) → ตัด KGS ไปต่อท้ายเลขน้ำหนัก
@@ -3871,14 +3963,25 @@ def _fix_an_labels(lines):
         if not re.search(r'[A-Za-z0-9]', t):
             continue
         t = re.sub(r"[\s\-‐_′″`´]+$", '', t)
-        t = re.sub(r'(LTD\.?|LIMITED)\s+[7/vV✓]$', r'\1', t)    # เครื่องหมาย ✓ ที่ลูกค้าติ๊กท้ายชื่อ (OCR อ่านเป็น 7 หรือ /)
+        t = re.sub(r'(LTD\.?|LIMITED)\s+(?:[7/vV✓]|[a-z]{1,2})$', r'\1', t)    # เครื่องหมาย ✓ ที่ลูกค้าติ๊กท้ายชื่อ (OCR อ่านเป็น 7 หรือ /)
         if l['x'] < 90 and 100 < l['y'] < 140 and len(nospace(t)) <= 12 and re.match(r'^(Co|I\s*gn)', t, re.I):
             t = 'Consignee'                                       # 'Cons i onee' / 'Corel!re' / 'I gn•e' (ไม่ใช่ 'TO THE ORDER')
-        elif l['x'] < 90 and re.search(r'party$', t, re.I) and len(t) < 16:
+        elif l['x'] < 90 and re.search(r'par[tl]y$', t, re.I) and len(t) < 16:
             t = 'Notify Party'
         elif l['x'] < 90 and re.match(r'^pr[eo]\s*carr', t, re.I):
             t = 'Pre Carriage by'
         out.append(dict(l, t=t))
+    # OCR ไม่เห็นป้าย 'Consignee' (ป้ายสี/กรอบทับ): ป้ายอยู่เหนือ E.T.A ราว 16pt เสมอ และชื่อผู้รับอยู่ใต้ป้ายไม่เกิน 12pt (2026-12-25)
+    eta = next((l for l in out if l['x'] > 250 and l['y'] < 190 and re.fullmatch(r'\W*E\.?\s*T\.?\s*A\W*', l['t'], re.I)), None)
+    ntf = next((l for l in out if l['x'] < 90 and l['t'] == 'Notify Party'), None)
+    if ntf and not any(l['x'] < 90 and nospace(l['t']) == 'CONSIGNEE' for l in out):
+        # ไม่เห็นทั้ง E.T.A: ชื่อผู้รับ = บรรทัดแรกในช่วง 55–68pt เหนือป้าย Notify Party
+        top = min((l['y'] for l in out if l['x'] < 90 and 55 <= ntf['y'] - l['y'] <= 68 and len(nospace(l['t'])) > 5), default=ntf['y'] - 60)
+        y = eta['y'] - 16 if eta else top - 9
+        nm = next((l for l in out if l['x'] < 90 and 4 < l['y'] - y < 13 and len(nospace(l['t'])) > 5), None)
+        if nm:
+            out.append(dict(nm, y=y, t='Consignee', x1=nm['x'] + 30))
+            out.sort(key=lambda l: (l['y'], l['x']))
     return out
 
 
@@ -3983,7 +4086,8 @@ def _subseq_extra(m_txt, e_txt):
 
 # ข้อความ DG ใน DESC (ตรวจในช่อง DG แล้ว) — 'UN 3077' 'UN NO: 2265' 'UN NO.: 2922' 'CLASS: 3' 'CLASS:8+6.1' 'CL9' '9/3082'
 # CLASS+ : DG ที่สะกดผิด (CLASSS) ก็ตัดออกจาก DESC — เตือนในช่อง DG แทน (SWVG 2026-12-17)
-_DG_TOK = (r"(?:\b|(?<=\d))UN\s*(?:NO\.?)?\s*[-:.]?\s*\d{4}\b|\bCLASS+\s*:?\s*\d(?:\.\d)?(?:\s*\+\s*\d(?:\.\d)?)*"
+_DG_TOK = (r"(?<=[A-Z])UN\s*\d{4}(?=\s*,?\s*CLASS)|"      # MF ต่อ UN ติดคำสุดท้าย ('… ABCUN 1234 CLASS 9') 2026-12-25
+           r"(?:\b|(?<=\d))UN\s*(?:NO\.?)?\s*[-:.]?\s*\d{4}\b|\bCLASS+\s*:?\s*\d(?:\.\d)?(?:\s*\+\s*\d(?:\.\d)?)*"
            r"|\bCL\.?\s?\d(?:\.\d)?\b|\b\d(?:\.\d)?\s*/\s*\d{4}\b")
 # ประโยค transit ท้าย DESC ('IN TRANSIT SHIPMENT FROM … TO MYANMAR …') — ตรวจในช่อง TRANSIT แล้ว
 _TR_TOK = r"\b(?:CARGO\s+)?(?:IN\s*-?\s*TRANSIT|TRANS-?S?HIPMENT|CARGO\s+TRANSIT\s+TO)\b.*$"   # 'CARGO TRANSIT TO MYANMAR …' CHBA

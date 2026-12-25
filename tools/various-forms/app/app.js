@@ -94,10 +94,13 @@ def _run(argv):
     finally:
         sys.stdout = old
     return buf.getvalue()
-def _png(path, i):
+def _png(path, i, noink=False):
     import pymupdf
     d = pymupdf.open(path)
-    return B.ocr_source(d[i]).get_pixmap(dpi=300, colorspace=pymupdf.csGRAY).tobytes('png')
+    pg = B.ocr_source(d[i])
+    if noink:                      # รอบลบหมึกสี: เฉพาะหน้าที่มีกรอบ/เส้นปากกา
+        return B.noink_pix(pg).tobytes('png') if B.ink_rects(d[i]) else None
+    return pg.get_pixmap(dpi=300, colorspace=pymupdf.csGRAY).tobytes('png')
 _FILL = {'FDD7D7': 'diff', 'FCE4D6': 'warn', 'FFF2CC': 'yel', 'FFD966': 'yeldk', 'C6EFCE': 'grn', '1F4E78': 'navy', '1F3864': 'navy'}
 def _table(path):
     import openpyxl
@@ -124,7 +127,7 @@ def _table(path):
   // จึงตัดบรรทัดเมื่อช่องว่างระหว่างคำกว้างกว่าความสูงตัวอักษร และตัด ':' / '|' เดี่ยว (เส้นประแบ่งช่องของฟอร์ม)
   function tessLines(data) {
     const out = [];
-    const clean = (t) => t.replace(/[©®]/g, '0').replace(/\s+/g, ' ').trim();
+    const clean = (t) => t.replace(/[©®]/g, '0').replace(/(\d)¢/g, (m, d) => d + '0').replace(/\s+/g, ' ').trim();
     const emit = (ws) => {
       const t = clean(ws.map((w) => w.text).join(' '));
       if (!t) return;
@@ -194,15 +197,20 @@ _m.save('/work/input/ENTER.pdf')
       const wanted = [...B.OCR_WANTED.toJs()].sort((a, b) => a - b);
 
       if (wanted.length) {
-        const worker = await Tesseract.createWorker('eng');
+        await py.loadPackage('numpy');         // ใช้ลบหมึกสีก่อน OCR รอบที่ 2
+        const [worker, worker2] = await Promise.all([Tesseract.createWorker('eng'), Tesseract.createWorker('eng')]);
         const ocr = new Map();
         for (let k = 0; k < wanted.length; k++) {
           const i = wanted[k];
           setStatus(`OCR หน้าภาพสแกน ${k + 1}/${wanted.length} (หน้า ${i + 1})…`, 40 + 50 * k / wanted.length);
           const bytes = png(py.toPy('/work/input/ENTER.pdf'), i).toJs();
-          const { data } = await worker.recognize(new Blob([bytes], { type: 'image/png' }), {}, { blocks: true });
-          ocr.set(i, tessLines(data));          // คีย์ = เลขหน้า 0-based (ตัวเลข)
+          const ni = png(py.toPy('/work/input/ENTER.pdf'), i, true);   // กรอบปากกาสี → OCR อีกรอบแบบลบหมึก (คีย์ติดลบ) พร้อมกัน
+          const read = (w, b) => w.recognize(new Blob([b], { type: 'image/png' }), {}, { blocks: true });
+          const [a, b] = await Promise.all([read(worker, bytes), ni ? read(worker2, ni.toJs()) : null]);
+          ocr.set(i, tessLines(a.data));        // คีย์ = เลขหน้า 0-based (ตัวเลข)
+          if (b) ocr.set(-(i + 1), tessLines(b.data));
         }
+        await worker2.terminate();
         await worker.terminate();
         setStatus('กำลังเทียบกับ MANIFEST (รอบสุดท้าย)…', 92);
         await new Promise((r) => setTimeout(r, 30));
