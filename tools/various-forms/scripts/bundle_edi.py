@@ -517,6 +517,9 @@ def page_kind(pg, lines):
     if "SHIPPER'SLOAD" in ns and not ('AMENDMENTOFMANIFEST' in ns and not any(
             k in ns for k in ('ARRIVALNOTICE', 'BILLOFLADING', 'PORTOFLOADING', 'PLACEOFRECEIPT'))):
         return 'BLFORM'
+    # ใบ CARGO DELIVERY ORDER ของ Heung-A ที่ลูกค้าใช้แจ้ง ENTER — ช่องสินค้าเหมือนสำเนา B/L แต่ไม่มี SHIPPER'S LOAD (SWBT 2026-12-25)
+    if 'CARGODELIVERYORDER' in ns and 'KINDOFPACKAGES' in ns and 'CONTAINERNO' in ns:
+        return 'BLFORM'
     up = [l['t'].upper() for l in lines]
     _pf = _profile_for(lines)
     if _pf and (_pf.get('cells') or _pf.get('letter')):
@@ -746,6 +749,16 @@ def parse_blform(lines, annots, page, gap_cut=False, boxes=None, words=None):
     body = [l for l in lines if not in_annot(l, annots)]
 
     sl = _lab(body, "SHIPPER'SLOAD")
+    is_do = sl is None and _lab(body, 'CARGODELIVERYORDER') is not None
+    if is_do:                            # ใบ D/O: ใช้แถวน้ำหนัก + ขอบซ้ายของหัวช่องรายละเอียด แทนแถว SHIPPER'S LOAD
+        kd = _lab(body, 'KINDOFPACKAGES')
+        kw = kd and next((l for l in sorted(body, key=lambda l: l['y']) if 0 < l['y'] - kd['y'] < 40
+                          and re.fullmatch(r'[\d,.]+\s*KGS', l['t'].strip())), None)
+        if not kw:
+            return {}
+        # กล่องข้อความใหญ่ของลูกค้าทับช่องสินค้า — ตัดเฉพาะบรรทัดที่เป็นข้อความของกล่องนั้น บรรทัดของฟอร์มที่ถูกบังยังอ่านอยู่
+        body = [l for l in lines if not any(in_annot(l, [a]) and nospace(l['t'])[:12] in nospace(a['t']) for a in annots)]
+        sl = dict(kd, y=kw['y'], t='')
     if sl is None:
         # จำนวนหีบห่อพิมพ์ติดป้ายเป็นบรรทัดเดียว ('8 TANK SHIPPER'S LOAD, COUNT & WEIGHT' — SAWASDEE MIMOSA 2611S)
         jl = next((l for l in body if "SHIPPER'S LOAD" in l['t'].upper()), None)
@@ -790,7 +803,7 @@ def parse_blform(lines, annots, page, gap_cut=False, boxes=None, words=None):
             rec['pkgtype'] = pw['t'].strip() if pw else ''
 
     # ผู้รับ / ผู้รับแจ้ง: ใช้ป้าย Consignee / Notify Party / Pre Carriage ถ้ามี ไม่งั้นแบ่งบล็อกจากช่องว่างแนวตั้ง
-    lc, ln, lp = _lab(body, 'CONSIGNEE'), _lab(body, 'NOTIFYPARTY'), _lab(body, 'PRECARRIAGE')
+    lc, ln, lp = _lab(body, 'CONSIGNEE'), _lab(body, 'NOTIFYPARTY') or (is_do and _lab(body, 'NOTIFY')) or None, _lab(body, 'PRECARRIAGE')
     left = sorted((l for l in body if l['x'] < 200 and l['y'] < y_sl - 30 and not BL_TXT_RE.search(nospace(l['t']))),
                   key=lambda l: l['y'])
     if lc and ln:
@@ -966,7 +979,7 @@ def parse_blform(lines, annots, page, gap_cut=False, boxes=None, words=None):
             continue
         # FreeText สั้น ๆ ที่ลงท้ายด้วย CY / LCL / FCL ('CY', 'ตามหน้า BL  CY') = STATUS ที่ลูกค้าแจ้ง (SWDN 2026-11-27)
         typed += [p for p in a['lines'] if is_status_line(p)
-                  or (len(p.strip()) <= 30 and re.search(r'(?:^|[\s*])(?:CY(?:/CY)?|FCL|LCL)[\s*]*$', p, re.I))]
+                  or (len(p.strip()) <= 30 and re.search(r'(?:^|[\s*])(?:CY(?:[/-]CY)?|FCL|LCL)[\s*]*$', p, re.I))]
         rec['dg'] = rec['dg'] or be.find_dg(a['t'])
         rec['reefer'] = rec['reefer'] or find_reefer(a['t'])
         if be.TRANSIT_RE.search(a['t']):
@@ -1272,6 +1285,21 @@ def _label_value(lines, pat):
 # แต่ละบรรทัดใต้หัวตารางลงคอลัมน์ตาม "จุดกึ่งกลาง" ของบรรทัด เทียบกับเส้นแบ่งกึ่งกลางระหว่างหัวคอลัมน์ที่ติดกัน
 # (หัวคอลัมน์มักพิมพ์กึ่งกลางช่อง ส่วนข้อมูลชิดซ้าย — ใช้ x ซ้ายตรง ๆ จะตกผิดช่อง)
 FORM_PROFILES = [
+    # ── SAWASDEE BALTIC 2620S (SWBT, 2026-12-25) ──
+    # LA ONG P LOGISTICS: ป้าย | ':' | ค่า (MB/L NO. / CNTR NO. / CONSIGNEE / STATUS) + ตาราง MARKS / NO.OF PKGS. /
+    # DESCRIPTION OF GOODS / GROSS WEIGHT (CBM อยู่ใต้น้ำหนักคอลัมน์เดียวกัน)
+    {'name': 'LA ONG P LOGISTICS', 'sig': r'LA\s+ONG\s+P\s+LOGISTICS', 'letter': True,
+     'hdr': {'MARKS': 'MARKS', 'NO.OF PKGS.': 'PKG', 'DESCRIPTION OF GOODS': 'DESC', 'GROSS WEIGHT': 'GW'},
+     'rx': {'CONS': r'^CONSIGNEE\s*:\s*(.+)$', 'STATUS': r'^STATUS\s*:?\s*(\S.*)$'},
+     'stop': r'^(YOURS|THANK|WE HEREBY)'},
+    # OCEAN AIR INTERNATIONAL: STATUS พิมพ์ '** CY/CY **' ท้ายช่องรายละเอียด ; น้ำหนัก 'G.W. 1,000.000 KGS' / CBM คอลัมน์เดียว
+    {'name': 'OCEAN AIR INTERNATIONAL', 'sig': r'OCEAN\s+AIR\s+INTERNATIONAL\s+CO', 'letter': True,
+     'hdr': {'MARKS AND NUMBERS': 'MARKS', 'NO. OF PKGS': 'PKG', 'DESCRIPTION OF PACKAGES AND GOODS': 'DESC',
+             'WEIGHT AND MEAS.': 'GW'},
+     'rx': {'CONS': r'^CONSIGNEE\s*:\s*(.+)$', 'GW': r'G\.W\.\s*([\d,]+\.?\d*)\s*KGS?'},
+     'status': r'^\*+\s*((?:CY|CFS|FCL|LCL)\s*[/-]\s*(?:CY|CFS|FCL|LCL))\s*\*+$',
+     'skip': r'^\*+\s*(?:CY|CFS|FCL|LCL)\s*[/-]',
+     'stop': r'^(CONTAINER NO|WE HEREBY|THANK)'},
     # ── PEGASUS PROTO 2615S (PGPO, 2026-12-22) ──
     # NAMYONG WORLDWIDE EXPRESS: กล่อง CONSIGNEE (ชื่ออยู่ใต้ป้าย) | BILL OF LADING NO. / CONTAINER STATUS 'CY---CY' / ช่อง DG
     # 'Class' 'UN' (ค่าอยู่แถวล่าง) ; ตาราง MARKS & NUMBERS / QUANTITY (จำนวน | ชนิด) / DESCRIPTION OF GOODS / GROSS WEIGHT /
@@ -1524,9 +1552,11 @@ FORM_PROFILES = [
      'skip': r'^MEAS\.?$', 'stop': r'^(REMARK|THANK|YOURS)'},
     {'name': 'H & FRIENDS GTL', 'sig': r'H\s*&\s*FRIENDS\s+GTL',          # 2026-11-03 DONGJIN CONFIDENT 0153S
      'hdr': {'MARKS': 'MARKS', 'QUANTITY': 'PKG', 'DESCRIPTION': 'DESC', 'WEIGHT': 'GW', 'CBM': 'MEAS',
+             'WEIGHT:': 'GW', 'CBM.:': 'MEAS',               # หัวที่มี ':' ; ค่า 'CBM' ใต้ตัวเลขไม่ใช่หัว → hdr_tol (SWBT 2026-12-25)
              # ฟอร์มรุ่นใหม่ (HAHM 2026-12-11 หน้า 6): 'Marks and Numbers' / 'Packages' / 'Description of goods' / 'CBM.'
              'Marks and Numbers': 'MARKS', 'Packages': 'PKG', 'Description of goods': 'DESC', 'CBM.': 'MEAS',
              'Number': 'PKG', 'or packages': 'PKG'},          # รุ่น job-01: หัว 2 ชั้น 'Number' / 'or packages'
+     'hdr_tol': 20, 'desc_left': True,
      'stop': r'^(จ่ายเงิน|Consignee Name|Place Of Delivery|Status|Notify Party|WE HEREBY)'},
     # จำนวน+รายละเอียดอยู่คอลัมน์เดียว ('29 PALLETS' ชิดซ้าย รายละเอียดอยู่ขวา) → QTYDESC แยกเองทีละบรรทัด
     {'name': 'BILLION LOGISTICS', 'sig': r'BILLION\s+LOGISTICS',            # 2026-11-03 DONGJIN CONFIDENT 0153S
@@ -2137,6 +2167,9 @@ def apply_profile(rec, lines, annots):
         last_y = l['y']
         c = (l['x'] + l['x1']) / 2
         k = next(k for lim, k in cuts if c < lim)
+        # บรรทัดสั้นชิดซ้ายช่อง DESC ('27 BUNDLES OF') ที่จุดกลางยังไม่ถึงเส้นแบ่ง แต่เริ่มหลังหัวช่องจำนวนไปแล้ว = DESC
+        if pf.get('desc_left') and k == 'PKG' and 'DESC' in hdr and l['x'] > hdr['PKG']['x1'] + 2:
+            k = 'DESC'
         t = l['t'].strip()
         if pf.get('skip') and re.match(pf['skip'], t, re.I):   # ป้าย/ชิ้นตัวเลขที่ rx อ่านแทน (NIPPON 'PKG:' '12' 'KG')
             continue
