@@ -3140,6 +3140,9 @@ def parse_enter_bundle(path, bl_re, man_bls=()):
             _ts = typed_sheet(A[p - 1])
             if _ts:
                 r.update(_ts)
+                for k in ('marks', 'desc'):     # รอยขีดฆ่าสีแดงทับค่าเดิมไม่ใช่กรอบแดงของลูกค้า — ใช้ค่าที่พิมพ์ / ใบแนบ
+                    r.pop(k + '_boxed', None)
+                    r.pop(k + '_boxed_full', None)
                 r['text_fields'] = sorted(set(r.get('text_fields') or []) | {k for k in ('cons',) if k in _ts})
                 _sc = [c for c in conts_in(*[a['t'] for a in A[p - 1]]) if c]      # เลขตู้ที่ลูกค้าพิมพ์ = ข้อความจริง
                 if _sc and set((r.get('cont') or '').split(';')) - set(_sc) and len(_sc) >= 2:
@@ -3154,6 +3157,8 @@ def parse_enter_bundle(path, bl_re, man_bls=()):
             _cut = next((m.group(1) for l in ol for m in [re.match(r'^0(\d{1,4})\s+[A-Z]{3,}', l['t'])] if m), None)
             if _cut and r.get('pkgs') == int(_cut):
                 r['pkgs_cut'] = _cut
+            if isinstance(man_bls, dict) and man_bls.get(bl):
+                r['cont'] = _ocr_cont_missing(ol, r.get('cont'), man_bls[bl])
             info['ocr'].append((p, bl))
             scans[:] = [s for s in scans if s['page'] != p]     # OCR อ่านได้แล้ว — ไม่ใช่ "หน้าที่อ่านไม่ได้"
             if bl not in OCR:
@@ -3239,6 +3244,22 @@ BROWSER_OCR = None
 OCR_WANTED = set()
 
 
+def ocr_source(pg):
+    """หน้าที่จะส่งเข้า OCR: ถ้าลูกค้าพิมพ์ครบหลายช่องทับใบสแกน (typed_sheet) ให้ซ่อนกล่องที่พิมพ์นั้นก่อน — ค่าที่พิมพ์อ่านจาก
+       PDF ตรง ๆ อยู่แล้ว แต่ตัวใหญ่ที่อยู่ระดับเดียวกับแถวเลขตู้ทำให้ OCR (โดยเฉพาะ Tesseract บนเว็บ) อ่านแถวนั้นไม่ออก"""
+    if not typed_sheet(page_annots(pg)):
+        return pg
+    d = pymupdf.open()
+    d.insert_pdf(pg.parent, from_page=pg.number, to_page=pg.number, annots=True)
+    q = d[0]
+    for a in list(q.annots() or []):
+        t = [re.sub(r'\s+', ' ', x).strip() for x in re.split(r'[\r\n]+', a.info.get('content', '') or '')]
+        if a.type[1] == 'FreeText' and typed_sheet([{'lines': t}]):
+            q.delete_annot(a)
+    q._keep_doc = d
+    return q
+
+
 def ocr_page(pg, dpi=300, noink=False):
     """คืนบรรทัด OCR แบบเดียวกับ page_lines (พิกัด pt) — ไม่มี OCR (ไม่ใช่ Windows) คืน []
        noink: ลบหมึกปากกาสี (จุดที่สีจัด) ออกก่อน OCR — กรอบปากกาที่ตีชิดบรรทัดทำให้ OCR อ่านบรรทัดนั้นไม่ออก"""
@@ -3254,6 +3275,7 @@ def ocr_page(pg, dpi=300, noink=False):
     import json
     import subprocess
     import hashlib
+    pg = ocr_source(pg)
     # แคชผล OCR ตามเนื้อภาพ (ชุดใหญ่ 300 หน้า/สแกน 100 หน้า รันซ้ำไม่ต้อง OCR ใหม่) — อยู่ในโฟลเดอร์ temp ของเครื่อง
     pix = pg.get_pixmap(dpi=dpi, colorspace=pymupdf.csGRAY)
     if noink:
@@ -3511,6 +3533,25 @@ def _ocr_cont_mf(conts, m):
             c = near[0] if len(near) == 1 else c
         out.append(c)
     return ';'.join(dict.fromkeys(out))
+
+
+def _ocr_cont_missing(ol, cont, m):
+    """ตู้ใน MF ที่ยังไม่พบบนหน้า แต่ OCR มีเลขตู้ที่บางหลักอ่านเป็นตัวอักษร ('ABCU1te4567') — รับเมื่อหลักที่อ่านเป็นตัวเลขได้
+       ตรงกันทุกตัว (ตัวเลขต่างแม้ตัวเดียว = ไม่รับ จึงไม่กลบเลขตู้ที่ผิดจริง) ตัวที่อ่านไม่ออกไม่เกิน 3 หลัก และตรง MF ตู้เดียว"""
+    have = [c for c in (cont or '').split(';') if c]
+    miss = [c for c in re.findall(r'[A-Z]{3}[UJZ]\d{7}', str((m or {}).get('cont') or '')) if c not in have]
+    if not miss:
+        return cont
+    for l in ol:
+        for t in re.findall(r'(?=([A-Z]{3}[UJZ][0-9A-Za-zØø]{7}))', l['t'].replace(' ', '')):
+            bad = sum(not (ch.isascii() and ch.isdigit()) for ch in t[4:])
+            if not 1 <= bad <= 3:
+                continue
+            hit = [c for c in miss if c[:4] == t[:4] and all(a == b or not (a.isascii() and a.isdigit()) for a, b in zip(t[4:], c[4:]))]
+            if len(hit) == 1:
+                have.append(hit[0])
+                miss.remove(hit[0])
+    return ';'.join(have)
 
 
 def _ocr_multi_layoutb(ol, pool):
