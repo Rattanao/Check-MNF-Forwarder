@@ -1081,6 +1081,59 @@ def typed_sheet(annots):
     return {}
 
 
+def _ocr_letter_table(ol, bl, page):
+    """จดหมายแก้ MANIFEST ที่เป็นภาพสแกน: ป้ายซ้าย–ค่าขวา ('CONSIGNEE :' …) แล้วตาราง SHIPPING MARK | QUANTITY | DESCRIPTION
+       (SIMBA 2026-12-27) — คืนเฉพาะช่องที่อ่านได้; STATUS ภาษาไทยที่ OCR อ่านไม่ได้คืนแค่ป้าย (ให้ตรวจด้วยตา)"""
+    ls = sorted(ol, key=lambda l: (l['y'], l['x']))
+    hm = next((l for l in ls if re.match(r'^\W*SHIPPING\W?MARKS?\W*$', l['t'], re.I)), None)
+    hd = hm and next((l for l in ls if abs(l['y'] - hm['y']) < 7 and l['x'] > hm['x1'] + 60 and re.match(r'^\W*DESCRIPT', l['t'], re.I)), None)
+    if not hd:
+        return {}
+    val = lambda pat: next((v['t'].strip(' :•.') for l in ls if l['y'] < hm['y'] and re.match(pat, l['t'], re.I)
+                            for v in sorted((x for x in ls if abs(x['y'] - l['y']) < 4 and x['x'] > l['x1']), key=lambda x: x['x'])), '')
+    end = min([l['y'] for l in ls if l['y'] > hd['y'] + 8 and re.match(r'^\W*(THANK|YOURS)', l['t'], re.I)] or [1e9])
+    body = [l for l in ls if hm['y'] + 8 < l['y'] < end]
+    r = {'cons': val(r'^\W*CONSIGNEE\W*$'),
+         'marks': ' '.join(l['t'] for l in body if l['x'] < hm['x1'] + 40 and l['x1'] < hd['x']),
+         'desc': ' '.join(l['t'] for l in body if l['x'] > hd['x'] - 15)}
+    st = next((l for l in ls if l['y'] < hm['y'] and re.match(r'^\W*STATUS\W*$', l['t'], re.I)), None)
+    if st:
+        v = val(r'^\W*STATUS\W*$')
+        r['status_raw'] = v if re.search(r'\b(?:CY|CFS|LCL|FCL)\b', v, re.I) else 'STATUS:'
+    return {k: v for k, v in r.items() if v}
+
+
+def _ocr_callout_cons(ol, boxes):
+    """ชื่อผู้รับที่ลูกค้าพิมพ์ในกล่องสีข้างช่อง Consignee (ขีดฆ่าชื่อเดิม แล้วกล่องถูกรวมเป็นภาพ) — 2026-12-27"""
+    cl = next((l for l in ol if l['x'] < 90 and nospace(l['t']).upper() == 'CONSIGNEE'), None)
+    nt = cl and next((l for l in ol if l['x'] < 90 and l['y'] > cl['y'] and re.match(r'^Notify', l['t'], re.I)), None)
+    if not nt:
+        return ''
+    for a in sorted(ol, key=lambda l: l['x']):
+        if a['x'] < 200 or not cl['y'] - 40 < a['y'] < nt['y'] or not any(
+                b.x0 < a['x'] and b.y0 - 2 <= a['y'] + 4 <= b.y1 + 2 and b.width > 150 for b in boxes):
+            continue
+        row = sorted((l for l in ol if abs(l['y'] - a['y']) < 2 and l['x'] >= a['x']), key=lambda l: l['x'])
+        t = ' '.join(l['t'] for l in row)
+        if re.search(r'\bL\s*T\s*D\b', t, re.I) and len(t) > 15 and not re.search(r'HEUNG|LINE CO', t, re.I):
+            return re.sub(r'\s+([.,])', r'\1', t).strip()
+    return ''
+
+
+def _rider_boxed(ls, boxes, an):
+    """บรรทัดรายละเอียดในหน้า RIDER ที่อยู่ในกรอบแดงของลูกค้า (HAHM VN 2026-12-11 หน้า 34: 4 กรอบรอบบรรทัดชื่อสินค้า)
+       = ตรวจเฉพาะข้อความในกรอบ แบบเดียวกับกรอบแดงในช่องรายละเอียดของ B/L"""
+    _di = next((l for l in ls if 'DESCRIPTIONINFORMATION' in nospace(l['t'])), None)
+    # กรอบของช่อง MARKS ที่ขอบขวาเลยเข้าช่อง DESC ไม่ใช่กรอบของ DESC
+    return ' '.join(l['t'].strip() for l in sorted(ls, key=lambda l: (l['y'], l['x']))
+                    if _di and l['y'] > _di['y'] + 3 and not in_annot(l, an) and l['x'] > _di['x'] - 20
+                    and any(b.y0 - 2 <= l['y'] + 4 <= b.y1 + 2 and b.x0 - 2 < l['x1'] and l['x'] < b.x1 + 2
+                            and min(l['x1'], b.x1) - max(l['x'], b.x0) >= 0.5 * max(l['x1'] - l['x'], 1)
+                            # ขอบกรอบที่พาดกลางตัวอักษรบรรทัดถัดไป (บรรทัดขนาดบรรจุใต้กรอบ) = ไม่ได้อยู่ในกรอบ
+                            and not any(l['y'] + 2 < e < l['y'] + 9.5 for e in (b.y0, b.y1))
+                            for b in boxes))
+
+
 def parse_rider(lines, page):
     """ATTACHED RIDER ของ B/L: คืน (bl, marks, typed status lines, desc)
        desc = รายละเอียดใต้ '<< Description Information >>' (แทน 'AS PER ATTACHED DESCRIPTIONS' ของ B/L)"""
@@ -1092,11 +1145,17 @@ def parse_rider(lines, page):
     di = next((l for l in lines if 'DESCRIPTIONINFORMATION' in nospace(l['t'])), None)
     marks, typed, desc = [], [], []
     stop = None
+    # ช่อง MARKS จบก่อนช่อง DESCRIPTION (ใบที่ช่อง DESC เริ่ม x≈235 เคยไหลเข้า MARKS — 2026-12-27)
+    mx = 250
+    if mi and di and mi is not di:
+        dl = [l['x'] for l in lines if l['y'] > di['y'] + 3 and l['x'] > di['x'] - 20]
+        if dl and di['x'] - mi['x'] > 60:
+            mx = min(mx, min(dl) - 3)
     for l in sorted(lines, key=lambda l: (l['y'], l['x'])):
         if is_status_line(l['t']):
             typed.append(l['t'])
             continue
-        if mi and l['y'] > mi['y'] + 3 and l['x'] < 250:
+        if mi and l['y'] > mi['y'] + 3 and l['x'] < mx:
             marks.append(l['t'])
         if di and l['y'] > di['y'] + 3 and l['x'] > di['x'] - 20 and stop is None:
             # KUS 2026-11-30: '** 09-…' / '*** EMAIL : …' ใต้รายละเอียดเป็นส่วนหนึ่งของ DESC ใน MF ด้วย — ไม่หยุดที่ '*'
@@ -2871,19 +2930,9 @@ def parse_enter_bundle(path, bl_re, man_bls=()):
                     r['rider_marks'] = marks
                 if rdesc:
                     r['rider_desc'] = rdesc
-                    # กรอบแดงของลูกค้าในหน้า RIDER (HAHM VN 2026-12-11 หน้า 34: 4 กรอบรอบบรรทัดชื่อสินค้า)
-                    # = ตรวจเฉพาะข้อความในกรอบ แบบเดียวกับกรอบแดงในช่องรายละเอียดของ B/L
-                    _bx = red_boxes(doc[p - 1])
-                    _di = next((l for l in ls if 'DESCRIPTIONINFORMATION' in nospace(l['t'])), None)
-                    _in = [l['t'].strip() for l in sorted(ls, key=lambda l: (l['y'], l['x']))
-                           if _di and l['y'] > _di['y'] + 3 and not in_annot(l, an)
-                           and any(b.y0 - 2 <= l['y'] + 4 <= b.y1 + 2 and b.x0 - 2 < l['x1'] and l['x'] < b.x1 + 2
-                                   and min(l['x1'], b.x1) - max(l['x'], b.x0) >= 0.5 * max(l['x1'] - l['x'], 1)
-                                   # ขอบกรอบที่พาดกลางตัวอักษรบรรทัดถัดไป (บรรทัดขนาดบรรจุใต้กรอบ) = ไม่ได้อยู่ในกรอบ
-                                   and not any(l['y'] + 2 < e < l['y'] + 9.5 for e in (b.y0, b.y1))
-                                   for b in _bx)]
+                    _in = _rider_boxed(ls, red_boxes(doc[p - 1]), an)
                     if _in:
-                        r['rider_desc_boxed'] = ' '.join(_in)
+                        r['rider_desc_boxed'] = _in
                 if typed and not r['status_raw']:
                     r['status_raw'] = clean_status(typed)
                 rc =conts_in(*[l['t'] for l in ls])          # << Container Information >> (KUS 2026-11-30)
@@ -3122,6 +3171,7 @@ def parse_enter_bundle(path, bl_re, man_bls=()):
                 _rb, rmk, _rt, rdesc = parse_rider([dict(l, t=_ocr_num(l['t'])) for l in ol], p)
                 if rdesc:
                     r['rider_desc'] = rdesc
+                    r['rider_desc_boxed'] = _rider_boxed(ol, ink_rects(doc[p - 1]), A[p - 1])
                 if rmk:
                     r['rider_marks'] = rmk
             if bl and not any("SHIPPER'S LOAD" in l['t'].upper() for l in ol)                     and not any(re.search(r'ATTACHED\s*RIDER', l['t'], re.I) for l in ol):
@@ -3200,6 +3250,16 @@ def parse_enter_bundle(path, bl_re, man_bls=()):
                         if k != 'pages' and v not in (None, '') and rb.get(k) in (None, ''):
                             rb[k] = v
                     r = rb
+            if bl:
+                for k, v in _ocr_letter_table(ol, bl, p).items():
+                    # ป้ายช่องถัดไปที่ถูกอ่านเป็นชื่อผู้รับ ('GROSS WT.') ไม่ใช่ค่า
+                    if r.get(k) in (None, '') or (k == 'cons' and re.match(r'^\W*(GROSS|MEASURE|STATUS|SHIPPING)', r[k], re.I)):
+                        r[k] = v.lstrip(' .:') if k in ('marks', 'desc') else v
+                _co = _ocr_callout_cons(ol, ink_rects(doc[p - 1]))
+                if _co:
+                    r['cons'] = _co
+                    r['cons_note'] = ((r.get('cons_note') or '') + ' ; ' if r.get('cons_note') else '') + \
+                        'CONSIGNEE ใช้ชื่อในกล่องที่ลูกค้าพิมพ์แก้บนใบ'
             _ts = typed_sheet(A[p - 1])
             if _ts:
                 r.update(_ts)
@@ -3222,6 +3282,10 @@ def parse_enter_bundle(path, bl_re, man_bls=()):
                 r['pkgs_cut'] = _cut
             if isinstance(man_bls, dict) and man_bls.get(bl):
                 r['cont'] = _ocr_cont_missing(ol, r.get('cont'), man_bls[bl])
+            # เลขตู้เดียวกันที่อ่านสองแบบ (6 เป็น 8): ตัวที่ check digit ผิดและต่างจากตู้ที่ถูกแค่หลักเดียว = อ่านเพี้ยน
+            _cs = [c for c in (r.get('cont') or '').split(';') if c]
+            r['cont'] = ';'.join(c for c in _cs if _iso6346_ok(c) or not any(
+                _iso6346_ok(g) and sum(a != b for a, b in zip(c, g)) == 1 for g in _cs))
             info['ocr'].append((p, bl))
             scans[:] = [s for s in scans if s['page'] != p]     # OCR อ่านได้แล้ว — ไม่ใช่ "หน้าที่อ่านไม่ได้"
             if bl not in OCR:
@@ -3238,8 +3302,11 @@ def parse_enter_bundle(path, bl_re, man_bls=()):
             r['ocr'] = True
             r['low_confidence'] = True
             rd = r.pop('rider_desc', '')
+            rdb = r.pop('rider_desc_boxed', '')
             if rd and (not r.get('desc') or re.search(r'AS\s*PER\s*ATTACHED', r['desc'], re.I)):
                 r['desc'] = rd
+                if rdb and not r.get('desc_boxed'):
+                    r['desc_boxed'], r['desc_boxed_full'] = rdb, rd
             _cut = r.pop('pkgs_cut', None)
             if r.get('pkgs') is None and _cut is None:      # อ่านจำนวนในแถวไม่ได้ → ยอดที่พิมพ์ไว้ใน DESC เอง
                 _mt = re.search(r'\bTOTAL\s*PACKAGES?\s*:?\s*([\d,]+)\s+((?:TIN\s+)?[A-Z]{3,})', r.get('desc') or '', re.I)
