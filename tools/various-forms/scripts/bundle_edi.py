@@ -824,6 +824,10 @@ def parse_blform(lines, annots, page, gap_cut=False, boxes=None, words=None):
     if gap_cut and not cbm and kgs:      # OCR อ่านคำ CBM ไม่ออก: ตัวเลขทศนิยมขวาของน้ำหนักในแถวเดียวกัน = MEAS.
         cbm = next((l for l in body if abs(l['y'] - y_sl) < tol and l['x'] > kgs['x1']
                     and re.fullmatch(r'[\d,]+\.\d+', l['t'].strip()) and be.num(l['t']) < 1000), None)
+    if gap_cut and not kgs:              # สแกนเอียงมาก: 'n KGS … n CBM' ต่ำกว่า SHIPPER'S LOAD 6–9pt (เว็บ, KMBK 2026-12-29)
+        kgs = next((l for l in body if abs(l['y'] - y_sl) < 10 and l['x'] > 380 and re.match(r'^[\d,]+\.\d+\s*KGS\b', l['t'])), None)
+        cbm = cbm or (kgs if kgs and re.search(r'\d\s*CBM', kgs['t']) else next(
+            (l for l in body if kgs and abs(l['y'] - kgs['y']) < 4 and re.match(r'^[\d,]+\.\d+\s*CBM\b', l['t'])), None))
     pkl = next((l for l in body if abs(l['y'] - y_sl) < 4 and l['x'] < x_sl - 2 and re.match(r'^\d', l['t'])), None)
     x_gw = (kgs['x'] if kgs else 420) - 6
     rec['gw'] = be.num(kgs['t']) if kgs else None
@@ -2179,6 +2183,40 @@ def _profile_for(lines):
     return next((pf for pf in FORM_PROFILES if re.search(pf['sig'], txt, re.I)), None)
 
 
+_AS_ATT_ONLY = re.compile(r'[\s*=.\-–]*AS\s*PER\s*ATTACHED(?:\s*SHEETS?)?[\s*=.\-–]*', re.I)
+
+
+def _attached_sheet_text(lines, bl):
+    """ใบแนบ '== AS PER ATTACHED SHEET ==' แผ่นเดียวของ B/L เดียว: หัวเรื่อง + 'B/L NO …' (+ CNEE / MARK) แล้วเป็นข้อความล้วน
+       (ไม่มีหัวตาราง) — คืนข้อความใต้หัว หรือ '' ถ้าไม่ใช่ใบแบบนี้ (KMBK 2026-12-29)"""
+    ls = sorted(lines, key=lambda l: (round(l['y'] / 4), l['x']))
+    ti = next((l for l in ls[:8] if re.fullmatch(r'[\s*=\-–]*(?:AS\s*PER\s*)?ATTACHED\s*SHEET[\s*=\-–]*', l['t'], re.I)), None)
+    bi = next((l for l in ls[:8] if re.match(r'\W*B\s*/?\s*L\s*NO', l['t'], re.I) and bl in nospace(l['t'])), None)
+    if not ti or not bi or any(re.match(r'\W*(?:DESCRIPTION|GROSS|QUANTITY|NO\.?\s*OF|MEAS)', l['t'], re.I) for l in ls):
+        return ''
+    y = max(ti['y'], bi['y'])
+    hd = [l['y'] for l in ls if re.fullmatch(r'\W*(?:SHIPPING\s*)?MARKS?(?:\s*(?:&|AND)\s*N(?:O|UMBER)S?\.?)?\W*', l['t'], re.I)]
+    y = max([y] + [h for h in hd if h - y < 120])
+    return ' '.join(l['t'].strip() for l in ls if l['y'] > y + 4 and not re.match(r'\W*(?:CNEE|CONSIGNEE|PAGE)\b', l['t'], re.I))
+
+
+def _use_attached_sheet(e, txt, p, mf=None):
+    """แทน 'AS PER ATTACHED SHEET' ใน MARKS (หรือ DESC) ด้วยข้อความของใบแนบ ; mf = ใบสแกน (OCR): ใช้เฉพาะเมื่อ 30 ตัวแรก
+       ตรงกับ MF — ไม่ตรงอาจเป็น OCR อ่านเพี้ยน จึงคงสีส้มให้ตรวจใบแนบด้วยตา"""
+    k = next((k for k in ('marks', 'desc') if _AS_ATT_ONLY.fullmatch(str(e.get(k) or ''))), None)
+    if not txt or not k:
+        return
+    if mf is not None:
+        an = lambda s: re.sub(r'[^A-Z0-9]', '', str(s or '').upper())
+        pre = an(re.split(r'\*?\s*AS\s*PER\s*A', str(mf.get(k) or ''), flags=re.I)[0])[:30]
+        if len(pre) < 6 or not an(txt).startswith(pre):
+            return
+    e[k] = txt
+    e['pages'] = sorted(set(e['pages'] + [p]))
+    e['cons_note'] = (e.get('cons_note', '') + ' ; ' if e.get('cons_note') else '') + \
+        f"{'MARKS' if k == 'marks' else 'DESC.'} ใช้ข้อความในใบแนบ หน้า {p}" + (' (สแกน อ่านด้วย OCR)' if mf is not None else '')
+
+
 def _attached_img_desc(e, lines, ol, p):
     """ใบแนบ 'ATTACHED SHEET' ที่หัว DESCRIPTION เป็นข้อความ แต่รายละเอียดเป็นภาพ (ASIA FORWARDING — HAHM 2026-12-11
        หน้า 8): ENTER พิมพ์ DESC 'AS PER ATTACHED SHEET' → ใช้ OCR ของภาพใต้หัว DESCRIPTION แทน (แถวสีส้ม ตรวจด้วยตา)"""
@@ -3123,6 +3161,13 @@ def parse_enter_bundle(path, bl_re, man_bls=()):
         rec.pop('as_per_attached', None)
 
     # OCR: เฉพาะ B/L ที่ยังไม่มีข้อความ ENTER จริง — ไม่เขียนทับค่าที่อ่านจากข้อความ
+    # ใบแนบ '== AS PER ATTACHED SHEET ==' เป็นข้อความ (KMBK 2026-12-29 หน้า 14)
+    for p, ls in enumerate(L, 1):
+        if any('ATTACHED' in l['t'].upper() for l in ls[:8]):
+            _t = nospace(' '.join(l['t'] for l in ls[:8]))
+            for bl in [b for b in ENT if re.search(re.escape(b) + r'(?![A-Z0-9])', _t)]:
+                _use_attached_sheet(ENT[bl], _attached_sheet_text(ls, bl), p)
+
     info['ocr'] = []
     if ocr_todo and man_bls:
         OCR = {}
@@ -3185,6 +3230,8 @@ def parse_enter_bundle(path, bl_re, man_bls=()):
                     done = next((b for b, r in ENT.items() if p - 1 in r['pages']), None)
                 if done:
                     _attached_img_desc(ENT[done], L[p - 1], ol, p)
+                    _use_attached_sheet(ENT[done], _attached_sheet_text(ol, done), p,
+                                        (man_bls.get(done) if isinstance(man_bls, dict) else None) or {})
                     ENT[done]['pages'] = sorted(set(ENT[done]['pages'] + [p]))
                     st = clean_status([a['t'] for a in A[p - 1] if is_status_line(a['t'])])
                     if st and not ENT[done].get('status_raw'):
@@ -3974,6 +4021,13 @@ def _ocr_blform_lines(ol, bl):
         t = _ocr_num(l['t']).replace('Ø', '0').replace('ø', '0')     # 'R4ØH SKRU0000000'
         if BROWSER_OCR is not None:              # เส้นแบ่งคอลัมน์ที่ Tesseract อ่านเป็นเครื่องหมายหน้าบรรทัด ('{ FRESH …', "' HS CODE")
             t = re.sub(r"^[\"'‘’“”{}\[\]|;+=~<>\\]+\s*(?=[A-Z0-9(])", '', t)
+            # เศษขอบกรอบปากกา: 'Ts' / 'E' เดี่ยว ๆ และ 'I ' หน้าชื่อสินค้าในช่องสินค้า ; "20'X20" ที่อ่านเป็น '. 20°X20' (2026-12-29)
+            if l['y'] > 280 and (re.fullmatch(r'[A-Z][a-z]', t.strip()) or (l['x'] > 200 and re.fullmatch(r'[A-Za-z]', t.strip()))):
+                continue
+            if l['y'] > 280 and l['x'] > 200:
+                t = re.sub(r'^I (?=[A-Z]{3})', '', t)
+            if l['y'] > 280:
+                t = re.sub(r"^\W*(\d{2})\W{1,2}X(\d{1,2})(?=\W|$)", r"\1'X\2", t)
         t = re.sub(r'(?<=[A-Z]{4})[a-z]\b', '', t)                     # 'PACKAGESi' → 'PACKAGES'
         t = _ocr_cont_fix(t)
         # 'KGS' ของน้ำหนักติดหน้าเลข CBM ('KGSX25.e000 CBM' — HAHM 2026-12-11 หน้า 5) → ตัด KGS ไปต่อท้ายเลขน้ำหนัก
@@ -4799,7 +4853,9 @@ def main(argv=None):
     pdfs = sorted(glob.glob(os.path.join(indir, '*.pdf')))
     if not mfs:                                  # MF แบบ PDF (ชื่อขึ้นต้น MF / MANIFEST)
         mfs = [p for p in pdfs if re.match(r'(MF|MANIFEST)', os.path.basename(p), re.I)]
-    ents = [p for p in (a.enter or '').split('|') if p] or [p for p in pdfs if p not in mfs]
+    ents = [p for p in (a.enter or '').split('|') if p]
+    xl_ents += [p for p in ents if is_xlsx_attached(p) and os.path.abspath(p) not in map(os.path.abspath, xl_ents)]  # ENTER Excel ใน --enter
+    ents = [p for p in ents if p not in xl_ents and not p.lower().endswith('.xlsx')] or [p for p in pdfs if p not in mfs]
     if not mfs and reps:
         sys.exit(f'!! ไม่พบไฟล์ MANIFEST — {os.path.basename(reps[0])} เป็นรายงานผลตรวจ EDI ไม่ใช่ MF ; ใส่ไฟล์ MF (.xls / .xlsx) ของเรือ')
     if not mfs or not ents:
