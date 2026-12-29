@@ -19,7 +19,7 @@
 | Handle Inter | [Handle-inter](https://github.com/Rattanao/Handle-inter) |
 | Leo Global | [Leo-Globa](https://github.com/Rattanao/Leo-Globa) |
 | LX Pantos | [LX-Pantos](https://github.com/Rattanao/LX-Pantos) |
-| M-CORP | [M-CORP](https://github.com/Rattanao/M-CORP) |
+| THE M-CORP | [M-CORP](https://github.com/Rattanao/M-CORP) |
 | M INTER | [M-INTER](https://github.com/Rattanao/M-INTER) |
 | MAC-NELS | [MAC-NELS](https://github.com/Rattanao/MAC-NELS) |
 | Orca | [Orca](https://github.com/Rattanao/Orca) |
