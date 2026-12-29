@@ -277,6 +277,31 @@ def stamp_status(pg):
     return out, seen
 
 
+def image_status(pg):
+    """STATUS ที่ลูกค้าแปะเป็นรูปภาพตัวหนังสือสีบนใบ ('Status : CY-CY' เป็น image ไม่ใช่ข้อความ, 2026-12-29)
+       ดูเฉพาะภาพขนาดบรรทัดข้อความในครึ่งล่างของหน้าที่มีหมึกสี (ไม่ใช่โลโก้) แล้ว OCR — ใช้ได้ทั้งเครื่องและหน้าเว็บ"""
+    rects = []
+    for im in pg.get_image_info():
+        r = pymupdf.Rect(im['bbox'])
+        if not (35 <= r.width <= 320 and 8 <= r.height <= 130) or r.y0 < pg.rect.height * 0.33:
+            continue
+        px = pg.get_pixmap(dpi=72, clip=r & pg.rect, colorspace=pymupdf.csRGB)
+        b = px.samples
+        ink = sum(1 for i in range(0, len(b) - 2, 3) if max(b[i:i + 3]) - min(b[i:i + 3]) > 90)
+        if ink * 3 > len(b) * 0.01:
+            rects.append(r)
+    if not rects:
+        return ''
+    for l in ocr_page(pg):
+        cx, cy = (l['x'] + l['x1']) / 2, l['y'] + 4
+        if not any(r.x0 - 2 <= cx <= r.x1 + 2 and r.y0 - 2 <= cy <= r.y1 + 2 for r in rects):
+            continue
+        m = re.match(r'^\W*(?:STATUS\s*[.:=;]*\s*)?((?:CY|CFS|FCL|LCL)(?:\s*[-/]\s*(?:CY|CFS|FCL|LCL))?)\W*$', l['t'].strip(), re.I)
+        if m:
+            return clean_status([m.group(1).upper()])
+    return ''
+
+
 def ocr_clip(pg, rect, dpi=300):
     """OCR เฉพาะกรอบ (Windows) — หน้าเว็บไม่มี (คืน [])"""
     if BROWSER_OCR is not None or os.name != 'nt' or not os.path.exists(OCR_PS):
@@ -2900,6 +2925,8 @@ def parse_enter_bundle(path, bl_re, man_bls=()):
                         _r['status_raw'] = _st
                     elif _seen:
                         _r['stamp_status'] = p
+                    else:
+                        _r['status_raw'] = image_status(_pg) or _r.get('status_raw')
                 # 'AS PER ATTACHED CONTAINER' แต่ไม่มีใบแนบเลขตู้ (KMGY หน้า 2) — จดจำนวนตู้จาก '20'X10' ไว้เทียบกับ MF
                 _pt = ' '.join(l['t'] for l in ls)
                 if not _r.get('cont') and re.search(r'AS\s+PER\s+ATTACHED\s+(?:CONTAINER|CNTR)', _pt, re.I):
