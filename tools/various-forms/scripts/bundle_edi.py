@@ -296,7 +296,7 @@ def image_status(pg):
         cx, cy = (l['x'] + l['x1']) / 2, l['y'] + 4
         if not any(r.x0 - 2 <= cx <= r.x1 + 2 and r.y0 - 2 <= cy <= r.y1 + 2 for r in rects):
             continue
-        m = re.match(r'^\W*(?:STATUS\s*[.:=;]*\s*)?((?:CY|CFS|FCL|LCL)(?:\s*[-/]\s*(?:CY|CFS|FCL|LCL))?)\W*$', l['t'].strip(), re.I)
+        m = re.match(r'^\W*(?:(?:STATUS|ENTER\s*B\s*/?\s*L)\s*[.:=;(]*\s*)?((?:CY|CFS|FCL|LCL)(?:\s*[-/]\s*(?:CY|CFS|FCL|LCL))?)\W*$', l['t'].strip(), re.I)
         if m:
             return clean_status([m.group(1).upper()])
     return ''
@@ -824,6 +824,9 @@ def parse_blform(lines, annots, page, gap_cut=False, boxes=None, words=None):
     if gap_cut and not cbm and kgs:      # OCR อ่านคำ CBM ไม่ออก: ตัวเลขทศนิยมขวาของน้ำหนักในแถวเดียวกัน = MEAS.
         cbm = next((l for l in body if abs(l['y'] - y_sl) < tol and l['x'] > kgs['x1']
                     and re.fullmatch(r'[\d,]+\.\d+', l['t'].strip()) and be.num(l['t']) < 1000), None)
+        if not cbm:                      # '25 .eeøe' = 25.0000 (ศูนย์ 4 ตัวหลังจุด อ่านเป็น e/ø ล้วน)
+            cbm = next((dict(l, t=re.match(r'\d+', l['t'].strip()).group(0) + '.0000') for l in body if abs(l['y'] - y_sl) < tol
+                        and l['x'] > kgs['x1'] and re.fullmatch(r'\d{1,3}\s?\.[eoOøØ0]{4}', l['t'].strip())), None)
     if gap_cut and not kgs:              # สแกนเอียงมาก: 'n KGS … n CBM' ต่ำกว่า SHIPPER'S LOAD 6–9pt (เว็บ, KMBK 2026-12-29)
         kgs = next((l for l in body if abs(l['y'] - y_sl) < 10 and l['x'] > 380 and re.match(r'^[\d,]+\.\d+\s*KGS\b', l['t'])), None)
         cbm = cbm or (kgs if kgs and re.search(r'\d\s*CBM', kgs['t']) else next(
@@ -875,6 +878,13 @@ def parse_blform(lines, annots, page, gap_cut=False, boxes=None, words=None):
     rec['cons'] = cons
     if notify and not re.match(r'^SAME\s+AS', notify, re.I):
         rec['notify'] = notify
+    _co = r'\b(?:LTD|LIMITED|PARTNERSHIP|PLC|PCL|INC|CORP)\b'
+    if gap_cut and boxes and not re.search(_co, rec['cons'] or '', re.I):    # ป้าย Consignee อ่านไม่ออก → ชื่อในกรอบแดงฝั่งซ้ายบน
+        for b in boxes:
+            bl_ = sorted((l for l in left if b.y0 - 2 <= l['y'] + 4 <= b.y1 + 2 and b.x0 - 2 <= l['x'] <= b.x1), key=lambda l: l['y'])
+            if bl_ and b.y1 < (ln['y'] if ln else y_sl - 60) and b.width > 80 and re.search(_co, ' '.join(l['t'] for l in bl_), re.I):
+                rec['cons'] = company_name([l['t'] for l in bl_])
+                break
 
     # พื้นที่สินค้า: ใต้แถว SHIPPER'S LOAD ถึงบรรทัด (*) Total No.
     cargo = [l for l in body if y_sl + 3 < l['y'] < y_t - 1]
@@ -907,6 +917,8 @@ def parse_blform(lines, annots, page, gap_cut=False, boxes=None, words=None):
             continue
         if is_status_line(t) and t != 'CY/CY':
             typed.append(t)
+            continue
+        if re.match(r'^\W*(?:จ่าย|รับ\s*ดีโอ|รับ\s*D\s*/?\s*O\b)', t):     # โน้ตมัดจำ / ที่รับ D/O ใต้ STATUS (2026-12-30)
             continue
         if l['x'] < x_sl - 10:
             if not cont_line(t):
@@ -1023,6 +1035,8 @@ def parse_blform(lines, annots, page, gap_cut=False, boxes=None, words=None):
         if a['t'] in labelled:
             continue
         # FreeText สั้น ๆ ที่ลงท้ายด้วย CY / LCL / FCL ('CY', 'ตามหน้า BL  CY') = STATUS ที่ลูกค้าแจ้ง (SWDN 2026-11-27)
+        # 'CY-BKK' = STATUS CY + ท่าที่รับตู้ (2026-12-30)
+        typed += [m.group(1) for p in a['lines'] for m in [re.fullmatch(r'\W*(CY|CFS|FCL|LCL)\s*[-/]\s*(?:BKK|LCB|LCH|PAT)\W*', p.strip(), re.I)] if m]
         typed += [p for p in a['lines'] if is_status_line(p)
                   or (len(p.strip()) <= 30 and re.search(r'(?:^|[\s*])(?:CY(?:[/-]CY)?|FCL|LCL)[\s*]*$', p, re.I))]
         rec['dg'] = rec['dg'] or be.find_dg(a['t'])
@@ -1380,7 +1394,7 @@ def parse_table_page(lines, annots, page):
 
 # ═══════════════ จดหมายแก้ไขแบบข้อความอิสระ ═══════════════
 _LETTER_STOP = re.compile(r'^(CONSIGNEE|CNEE|CONTAINER|CONT\.?\s*NO|\(?TOTAL|-{5,}|WE |YOUR|THANK|STATUS|REMARK|'
-                          r'NOTIFY|PLACE OF|VESSEL|จ่าย|AS THE SHIPMENT TERM)', re.I)   # '(TOTAL : …' WISMA, 'AS THE SHIPMENT TERM' Masterwork
+                          r'NOTIFY|PLACE OF|VESSEL|จ่าย|AS THE SHIPMENT TERM|D\s*/\s*O\s*NO)', re.I)   # '(TOTAL : …' WISMA, 'AS THE SHIPMENT TERM' Masterwork
 _L_CONS = r'(?:CONSIGNEE\s*NAME|CONSIGNEE|CNEE)'
 _L_CONT = r'(?:CONTAINER\s*NO\.?|CONT(?:R)?\.?\s*(?:NO\.?)?)'
 _L_PKG = r'(?:PACKAGES?|NO\.\s*OF\s*PCS|QUANTITY\s*PACKAGE|NO\.?\s*OF\s*P[’\']?\s*KGS?|QUANTITY(?=\s*[:\d]|\s*$))'   # 'NO OF P’KGS: 80 DRUM(S)', 'Quantity : 1105 CARTONS'
@@ -1644,7 +1658,7 @@ FORM_PROFILES = [
      'stop': r'^("|“|REMARK|YOURS)'},
     # WIDE LOGISTICS 'FOR AMENDMENT OF BILL OF LADING' — MARKS / PACKAGES / DESCRIPTION / WEIGHT / CBM
     # ('17,560.000KGS' '28.000CBM' ติดหน่วย) แล้ว CONSIGNEE : … / CONTAINER NO. / B/L NO.
-    {'name': 'WIDE LOGISTICS', 'sig': r'WIDE\s+LOGISTICS',
+    {'name': 'WIDE LOGISTICS', 'sig': r'\bWIDE\s+LOGISTICS',
      'hdr': {'MARKS': 'MARKS', 'PACKAGES': 'PKG', 'DESCRIPTION': 'DESC', 'WEIGHT': 'GW', 'CBM': 'MEAS'},
      'rx': {'CONS': r'^CONSIGNEE\s*:\s*(.+?)(?:\s+-\s*CY.*)?$'},
      'stop': r'^(-\s*CY|CONSIGNEE|CONTAINER)', 'img_table': True},
@@ -1821,17 +1835,31 @@ FORM_PROFILES = [
      'xcuts': [(190, 'MARKS'), (258, 'PKG'), (425, 'DESC'), (485, 'GW'), (1e9, 'MEAS')],
      'stop': r'^(Container\s*&\s*Seal|WE\s+ARE\s+HOLDING)'},
     {'name': 'HELLMANN', 'sig': r'AMEND\s+CONSIGNEE\s+NAME\s+AND\s+DELIVERY\s+ORDER[\s\S]*\bNO\s+PACKAGES\b',
-     'hdr': {'MARK': 'MARKS', 'NO PACKAGES': 'PKG', 'DESCRIPTION OF GOODS': 'DESC'},
+     # รุ่น 2026-12-30: '[ MARKS ]' '[ NO PACKAGES ]' '[ DESCRIPTION OF GOODS ]' และแถว 'GW. 1,234.000 KGS. MEAS 5.678 CBM'
+     'hdr': {'MARK': 'MARKS', 'MARKS': 'MARKS', 'NO PACKAGES': 'PKG', 'DESCRIPTION OF GOODS': 'DESC'},
      'img_marks': True,
-     'rx': {'GW': r'G\.\s*W\.?\s*:\s*([\d,]+\.?\d*)', 'MEAS': r'([\d,]+\.\d+)\s*CBM', 'CONS': r'^CONSIGNEE\s*:\s*(.+)$',
+     'rx': {'GW': r'\bG\.?\s*W\.?\s*:?\s*([\d,]+\.?\d*)', 'MEAS': r'([\d,]+\.\d+)\s*CBM', 'CONS': r'^CONSIGNEE\s*:\s*(.+)$',
             'CONT': r'^CONTAINER\s*NO\.?\s*:\s*(.+)$', 'STATUS': r'^STATUS\s*:\s*(.+)$'},
-     'stop': r'^(G\.\s*W|[\d,.]+\s*CBM|CONSIGNEE|CONTAINER|STATUS)'},
+     'stop': r'^(G\.?\s*W\b|[\d,.]+\s*CBM|CONSIGNEE|CONTAINER|STATUS)'},
     # CNEE/STATUS เป็นป้ายบนหัวจดหมาย; G.W./MEAS เป็นแถว 'G.W.: … KGS.  MEAS: … CBMS.' ใต้ตาราง
-    {'name': 'T.V.L. GLOBAL LOGISTICS', 'sig': r'T\.V\.L\.\s*GLOBAL\s+LOGISTICS',   # 2026-11-03 DONGJIN 0153S
+    {'name': 'T.V.L. GLOBAL LOGISTICS', 'sig': r'T\.V\.L\.\s*GLOBAL\s+LOGISTICS|\bMN\s+LOGISTICS\s+SOLUTION',   # 2026-11-03 DONGJIN 0153S
      'hdr': {'MARKS & NOS': 'MARKS', 'PACKAGES': 'PKG', 'DESCRIPTION': 'DESC'},
      'rx': {'GW': r'G\.W\.\s*:\s*([\d,]+\.?\d*)', 'MEAS': r'MEAS\s*:\s*([\d,]+\.?\d*)',
             'CONS': r'^CNEE\s*:\s*(.+)$', 'STATUS': r'^STATUS\s*:\s*(.+?)(?:\s+SHED\s*:.*)?$'},
      'stop': r'^(G\.W\.|MEAS|WE HE)'},
+    # GEODIS 'Sea Freight Summary Manifest' (แนวนอน): Ship No / Wgt-Vol-Pkg / Consignee / Origin / Dest / Goods Description /
+    # Marks & Numbers — ลำดับคอลัมน์ต่างจาก Star Concord ; STATUS เป็นบรรทัด "1 x 20'GP // ลากตู้ - CY" ใต้ตาราง (2026-12-30)
+    {'name': 'GEODIS', 'sig': r'^(?=[\s\S]*\bGEODIS\b)(?=[\s\S]*Sea\s+Freight\s+Summary\s+Manifest)',
+     'hdr': {'SHIP NO': 'REMARK', 'WGT / VOL / PKG': 'PKG', 'CONSIGNEE': 'CONS', 'GOODS DESCRIPTION': 'DESC', 'MARKS & NUMBERS': 'MARKS'},
+     'xcuts': [(96, 'REMARK'), (201, 'PKG'), (353, 'CONS'), (435, 'REMARK'), (642, 'DESC'), (1e9, 'MARKS')],
+     'stop': r'^(Received|Total)'},
+    # NIMBLE 'CONFIRMATION D-O / AMENDMENT': ป้ายหัวจดหมาย REF BL NO. / STATUS / CONSIGNEE + ตาราง 5 ช่อง (น้ำหนัก/ปริมาตรไม่มีหน่วย)
+    # MARKS มีบรรทัด 'G.W. :' / 'N.W. :' เป็นส่วนหนึ่งของเครื่องหมาย (2026-12-30)
+    {'name': 'NIMBLE LOGISTICS', 'sig': r'NIMBLE\s+LOGISTICS',
+     'hdr': {'MARK & NO.S': 'MARKS', 'NO.OF PACKAGES': 'PKG', 'DESCRIPTION OF GOODS': 'DESC', 'GROSS WEIGHT': 'GW', 'MEASUREMENT': 'MEAS'},
+     'rx': {'CONS': r'^CONSIGNEE\s*:\s*(.+)$', 'STATUS': r'^STATUS\s*:\s*(.+)$'},
+     'xcuts': [(197, 'MARKS'), (277, 'PKG'), (412, 'DESC'), (487, 'GW'), (1e9, 'MEAS')],
+     'skip': r'^\((?:KGS?|CBM|M3)', 'stop': r'^(CONTAINER\s*NO|SEAL\s*NO)'},
     # Star Concord 'Sea Freight Summary Manifest' (แนวนอน) — ตาราง Bill Number / Wgt-Vol-Pkg / Consignee / Origin /
     # Dest / Mark / Goods Description ; ใต้ตาราง 'STATUS:CY/CY' และ 'Cargo movement = 7' แถวเดียวกัน
     {'name': 'STAR CONCORD', 'sig': r'Sea\s+Freight\s+Summary\s+Manifest',     # 2026-11-24 SAWASDEE VEGA 2614S
@@ -2196,7 +2224,7 @@ def _attached_sheet_text(lines, bl):
         return ''
     y = max(ti['y'], bi['y'])
     hd = [l['y'] for l in ls if re.fullmatch(r'\W*(?:SHIPPING\s*)?MARKS?(?:\s*(?:&|AND)\s*N(?:O|UMBER)S?\.?)?\W*', l['t'], re.I)]
-    y = max([y] + [h for h in hd if h - y < 120])
+    y = max([y] + [h for h in hd if h - y < 200])
     return ' '.join(l['t'].strip() for l in ls if l['y'] > y + 4 and not re.match(r'\W*(?:CNEE|CONSIGNEE|PAGE)\b', l['t'], re.I))
 
 
@@ -2319,7 +2347,7 @@ def apply_profile(rec, lines, annots):
         _apply_rx(pf, rec, body)
         return rec
     # ช่องว่างซ้อนไม่นับ: PyMuPDF บนเว็บ (1.26) อ่าน 'Gross Weigh  Volume' มี 2 ช่องว่าง ส่วนในเครื่อง (1.28) มี 1 (2026-11-27)
-    _sp = lambda s: re.sub(r'\s+', ' ', s).strip().upper()
+    _sp = lambda s: re.sub(r'\s+', ' ', re.sub(r'^\[\s*(.*?)\s*\]$', r'\1', s.strip())).strip().upper()
     labels = {_sp(k): v for k, v in pf['hdr'].items()}
     hdr, hl = {}, []
     for l in sorted(body, key=lambda l: l['y']):
@@ -2626,7 +2654,9 @@ def parse_letter(lines, annots, page, allow_no_bl=False):
                     r'WEIGHT\S*|MEAS\S*|GOODS|PACKAGES?|\((?:KGS?|M3|CBM)\)', w, re.I) for w in l['t'].split())):
                 continue
             # บรรทัดขึ้นต้น ':' = ค่าของป้ายทางซ้าย (': ABC TRADING …' ของ 'CNEE' — y น้อยกว่าป้ายเล็กน้อยจึงมาก่อน)
-            if _LETTER_STOP.match(l['t']) or is_status_line(l['t']) or (rows and l['t'].startswith(':')):
+            # เลข B/L ที่เป็นค่าของป้าย 'D/O No.:' แถวเดียวกัน = ใต้ตารางแล้ว
+            if _LETTER_STOP.match(l['t']) or is_status_line(l['t']) or (rows and l['t'].startswith(':')) \
+                    or (rows and nospace(l['t']) == bl0 and any(re.match(r'D\s*/\s*O\s*NO', o['t'], re.I) and abs(o['y'] - l['y']) < 4 for o in body)):
                 if rows:
                     break
                 continue
@@ -2893,6 +2923,12 @@ def parse_enter_bundle(path, bl_re, man_bls=()):
                             r['reefer'] = r.get('reefer') or find_reefer(a['t']) or ''
             if kind == 'SHARED_DSV':
                 _fix_dsv(recs, doc)
+                # FreeText ที่ไม่ใช่ STATUS ('GRAND TOTAL 100 PKG …', '(ลูกค้าแนบ BL …)') ทับค่า 'STATUS: "ลากตู้" CY' ของฟอร์ม (2026-12-30)
+                for r in recs.values():
+                    if r.get('status_raw') and not re.search(r'\b(?:CY|CFS|FCL|LCL)\b|ลากต|ตู้ลาก|เปิดตู้|ขนส่ง', r['status_raw'], re.I):
+                        _q = next((m.group(1) for q in r.get('pages') or [] for l in L[q - 1] if not in_annot(l, A[q - 1])
+                                   for m in [re.match(r'^STATUS\s*:\s*(\S.*)$', l['t'].strip(), re.I)] if m), '')
+                        r['status_raw'] = clean_status([_q]) if _q else ''
             if True:
                 # ตัวอ่านเดิมอ่านจำนวน/น้ำหนักไม่ได้ (DSV 'WT & DIMS' — KUS 2026-11-30 ; H2O LOGISTICS หน้าแบบ AGN ที่ช่อง
                 # B/L ว่าง — CHBA 2026-12-01) → ใช้โปรไฟล์ของหน้านั้นแทน
@@ -2946,6 +2982,15 @@ def parse_enter_bundle(path, bl_re, man_bls=()):
             if _struck:
                 for _r in recs.values():
                     _r['struck'] = _struck
+            # MARKS ที่ลูกค้าพิมพ์เองเป็นตัวแดง (ขีดฆ่า 'N/M' แล้วพิมพ์ชื่อแทน) = แจ้ง MARKS แล้ว แม้ไม่ได้ตีกรอบ (2026-12-30)
+            for _r in recs.values():
+                if _r.get('marks_unmarked'):
+                    _rd = [sp['text'].strip() for _b in _pg.get_text('dict')['blocks'] for _l in _b.get('lines', []) for sp in _l['spans']
+                           if sp['text'].strip() and (sp['color'] >> 16) > 180 and (sp['color'] >> 8 & 255) < 90 and (sp['color'] & 255) < 90]
+                    _rd = [t for t in _rd if nospace(t) in nospace(_r['marks_unmarked'])]
+                    if _rd and len(nospace(' '.join(_rd))) >= 4:
+                        _r.pop('marks_unmarked')
+                        _r['marks_boxed'], _r['marks_boxed_full'] = ' '.join(_rd), _r['marks']
             if _all:
                 for _r in recs.values():
                     if not _r.get('cargo_marked'):
@@ -3163,9 +3208,10 @@ def parse_enter_bundle(path, bl_re, man_bls=()):
     # OCR: เฉพาะ B/L ที่ยังไม่มีข้อความ ENTER จริง — ไม่เขียนทับค่าที่อ่านจากข้อความ
     # ใบแนบ '== AS PER ATTACHED SHEET ==' เป็นข้อความ (KMBK 2026-12-29 หน้า 14)
     for p, ls in enumerate(L, 1):
-        if any('ATTACHED' in l['t'].upper() for l in ls[:8]):
-            _t = nospace(' '.join(l['t'] for l in ls[:8]))
-            for bl in [b for b in ENT if re.search(re.escape(b) + r'(?![A-Z0-9])', _t)]:
+        _hd = sorted(ls, key=lambda l: (round(l['y'] / 4), l['x']))[:8]      # 8 บรรทัดบนสุดของหน้า ไม่ใช่ลำดับในไฟล์
+        if any('ATTACHED' in l['t'].upper() for l in _hd):
+            _t = [nospace(l['t']) for l in _hd]              # ทีละบรรทัด: 'B/L NO: HASL…' ต่อด้วย 'SHIPPING MARK' ห้ามติดกัน
+            for bl in [b for b in ENT if any(re.search(re.escape(b) + r'(?![A-Z0-9])', t) for t in _t)]:
                 _use_attached_sheet(ENT[bl], _attached_sheet_text(ls, bl), p)
 
     info['ocr'] = []
@@ -4112,7 +4158,8 @@ def _fix_an_labels(lines):
             continue
         t = re.sub(r"[\s\-‐_′″`´]+$", '', t)
         t = re.sub(r'(LTD\.?|LIMITED)\s+(?:[7/vV✓]|[a-z]{1,2})$', r'\1', t)    # เครื่องหมาย ✓ ที่ลูกค้าติ๊กท้ายชื่อ (OCR อ่านเป็น 7 หรือ /)
-        if l['x'] < 90 and 100 < l['y'] < 140 and len(nospace(t)) <= 12 and re.match(r'^(Co|I\s*gn)', t, re.I):
+        if l['x'] < 90 and 100 < l['y'] < 140 and len(nospace(t)) <= 12 and re.match(r'^(Co|I\s*gn)', t, re.I) \
+                and not re.match(r'^CO\W+L', t, re.I):          # 'CO., LTD.' ท้ายชื่อผู้รับ ไม่ใช่ป้าย
             t = 'Consignee'                                       # 'Cons i onee' / 'Corel!re' / 'I gn•e' (ไม่ใช่ 'TO THE ORDER')
         elif l['x'] < 90 and re.search(r'par[tl]y$', t, re.I) and len(t) < 16:
             t = 'Notify Party'
